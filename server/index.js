@@ -153,36 +153,146 @@ app.get('/api/dev/invoices', async (req, res) => {
 });
 
 // Custom Password-less Registration Route (Better Auth User Schema with Brand Scoping)
+// Country phone rules by outlet prefix or countryCode
+const COUNTRY_PHONE_RULES = {
+  uae: { code: '+971', digits: 9, label: 'UAE' },
+  sa:  { code: '+966', digits: 9, label: 'Saudi Arabia' },
+  qa:  { code: '+974', digits: 8, label: 'Qatar' },
+  in:  { code: '+91',  digits: 10, label: 'India' },
+};
+
+function getCountryRule(outletId, countryCode) {
+  if (outletId && typeof outletId === 'string') {
+    const prefix = outletId.trim().toLowerCase().split('-')[0];
+    if (COUNTRY_PHONE_RULES[prefix]) return COUNTRY_PHONE_RULES[prefix];
+  }
+  if (countryCode && typeof countryCode === 'string') {
+    const cleanCode = countryCode.trim();
+    const found = Object.values(COUNTRY_PHONE_RULES).find(r => r.code === cleanCode);
+    if (found) return found;
+  }
+  return null;
+}
+
+function normalizePhone(rawPhone, outletId, countryCode) {
+  const digitsOnly = String(rawPhone || '').replace(/\D/g, '');
+  if (!digitsOnly) return '';
+
+  const rule = getCountryRule(outletId, countryCode);
+  if (rule) {
+    const codeDigits = rule.code.replace('+', '');
+    let local = digitsOnly;
+    if (local.startsWith(codeDigits) && local.length > rule.digits) {
+      local = local.slice(codeDigits.length);
+    }
+    return `${rule.code}${local.slice(-rule.digits)}`;
+  }
+
+  // Fallback: preserve '+' if originally provided, otherwise last 10 digits (legacy Popular/Railrolls compatibility)
+  if (String(rawPhone).trim().startsWith('+')) {
+    return `+${digitsOnly}`;
+  }
+  return digitsOnly.slice(-10);
+}
+
+function serializePlayer(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    companyName: user.companyName || null,
+    phone: user.phone || null,
+    age: user.age ?? null,
+    email: user.email || null,
+    homeOutletId: user.homeOutletId || null,
+    highScore: user.highScore ?? 0,
+    totalScore: user.totalScore !== undefined && user.totalScore !== null ? Number(user.totalScore) : 0,
+    dailyHighScore: user.dailyHighScore ?? 0,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
 app.post('/api/register', async (req, res) => {
   try {
-    const { phone, name, companyName, age, brand: brandInput, brandSlug: brandSlugInput } = req.body;
+    const {
+      phone,
+      name,
+      companyName,
+      age,
+      brand: brandInput,
+      brandSlug: brandSlugInput,
+      homeOutletId,
+      outletId: outletIdInput,
+      outletName,
+      outletPlace,
+      countryCode,
+    } = req.body;
+
     if (!phone || !name) {
       return res.status(400).json({ error: "Phone number and name are required." });
     }
-    
-    const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
+
+    const targetOutletId = (homeOutletId || outletIdInput || '').trim() || null;
+    const rule = getCountryRule(targetOutletId, countryCode);
+    const digitsOnly = String(phone).replace(/\D/g, '');
+
+    if (rule) {
+      const codeDigits = rule.code.replace('+', '');
+      const localDigits = digitsOnly.startsWith(codeDigits) && digitsOnly.length > rule.digits
+        ? digitsOnly.slice(codeDigits.length)
+        : digitsOnly;
+      if (localDigits.length !== rule.digits) {
+        return res.status(400).json({
+          error: `${rule.label} phone numbers must be exactly ${rule.digits} digits.`
+        });
+      }
+    }
+
+    const cleanPhone = normalizePhone(phone, targetOutletId, countryCode);
     const parsedAge = age !== undefined && age !== null && !isNaN(parseInt(age, 10)) ? parseInt(age, 10) : null;
     const cleanCompanyName = companyName && typeof companyName === 'string' && companyName.trim() ? companyName.trim() : null;
     const targetBrandSlug = (brandSlugInput || brandInput || 'popular').trim().toLowerCase();
-    
-    // Check if user already exists by phone
-    let user = await prisma.user.findUnique({
-      where: { phone: cleanPhone }
+
+    const brand = await prisma.brand.findUnique({ where: { slug: targetBrandSlug } });
+
+    // Auto-create outlet if sent from frontend and not yet in DB
+    if (targetOutletId) {
+      await prisma.outlet.upsert({
+        where: { id: targetOutletId },
+        update: {},
+        create: {
+          id: targetOutletId,
+          name: (outletName && outletName.trim()) || targetOutletId,
+          place: (outletPlace && outletPlace.trim()) || targetOutletId,
+          countryCode: rule ? rule.code : (countryCode || '+91'),
+          status: 'active',
+          brandId: brand ? brand.id : null,
+        }
+      });
+    }
+
+    // Check if user already exists by normalized phone (or raw digits for legacy records)
+    let user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { phone: cleanPhone },
+          { phone: digitsOnly.slice(-10) }
+        ]
+      }
     });
 
     if (user) {
-      // Update name/companyName/age if provided
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { 
-          name: name.trim(), 
+        data: {
+          name: name.trim(),
           companyName: cleanCompanyName !== null ? cleanCompanyName : user.companyName,
-          age: parsedAge !== null ? parsedAge : user.age 
+          age: parsedAge !== null ? parsedAge : user.age,
+          homeOutletId: targetOutletId || user.homeOutletId,
         }
       });
     } else {
-      // Generate dummy email behind the scenes for Better Auth compatibility
-      const dummyEmail = `${name.toLowerCase().replace(/[^a-z0-9]/g, '')}${cleanPhone.slice(-4)}@gamefaktory.com`;
+      const dummyEmail = `${name.toLowerCase().replace(/[^a-z0-9]/g, '')}${cleanPhone.replace(/\D/g, '').slice(-4)}@gamefaktory.com`;
 
       user = await prisma.user.create({
         data: {
@@ -190,13 +300,13 @@ app.post('/api/register', async (req, res) => {
           name: name.trim(),
           companyName: cleanCompanyName,
           age: parsedAge,
-          email: dummyEmail
+          email: dummyEmail,
+          homeOutletId: targetOutletId,
         }
       });
     }
 
     // Link user to brand so they are properly brand-isolated
-    const brand = await prisma.brand.findUnique({ where: { slug: targetBrandSlug } });
     if (brand) {
       const existingCredit = await prisma.gameplayCredit.findFirst({
         where: { userId: user.id, brandId: brand.id }
@@ -212,20 +322,25 @@ app.post('/api/register', async (req, res) => {
           }
         });
       }
+
+      await prisma.brandMember.upsert({
+        where: { userId_brandId: { userId: user.id, brandId: brand.id } },
+        update: {
+          homeOutletId: targetOutletId || undefined,
+          lastActiveAt: new Date(),
+        },
+        create: {
+          userId: user.id,
+          brandId: brand.id,
+          homeOutletId: targetOutletId,
+          registeredVia: 'MANUAL',
+        }
+      });
     }
 
     res.json({
       success: true,
-      user: {
-        id: user.id,
-        name: user.name,
-        companyName: user.companyName || null,
-        phone: user.phone ? (user.phone.startsWith('+') ? user.phone : `+974${user.phone}`) : null,
-        age: user.age,
-        email: user.email,
-        createdAt: user.createdAt,
-        updatedAt: user.updatedAt
-      }
+      user: serializePlayer(user)
     });
   } catch (error) {
     console.error('[Register Error]:', error);
@@ -236,17 +351,29 @@ app.post('/api/register', async (req, res) => {
 // Custom Password-less Login / Phone Check Route
 app.post('/api/login', async (req, res) => {
   try {
-    const { phone } = req.body;
+    const { phone, outletId, homeOutletId, countryCode } = req.body;
     if (!phone) {
       return res.status(400).json({ error: "Phone number is required." });
     }
-    const user = await prisma.user.findUnique({
-      where: { phone }
+
+    const targetOutletId = (homeOutletId || outletId || '').trim() || null;
+    const cleanPhone = normalizePhone(phone, targetOutletId, countryCode);
+    const digitsOnly = String(phone).replace(/\D/g, '');
+
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { phone: cleanPhone },
+          { phone: String(phone).trim() },
+          { phone: digitsOnly.slice(-10) }
+        ]
+      }
     });
+
     if (!user) {
       return res.json({ success: true, exists: false, message: "Phone number not registered." });
     }
-    res.json({ success: true, exists: true, user });
+    res.json({ success: true, exists: true, user: serializePlayer(user) });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "System failure during authentication." });
