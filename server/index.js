@@ -1555,20 +1555,20 @@ app.get(['/api/brands/:brandSlug/players', '/api/players'], async (req, res) => 
         brandId: { in: brandRes.brandIds },
         isCompleted: true,
       },
-      include: { user: true },
+      include: { user: { include: { homeOutlet: true } } },
       orderBy: { completedAt: 'desc' },
     });
 
     // 2. Also include users who claimed or have tokens under this brand
     const brandTokens = await prisma.qrToken.findMany({
       where: { brandId: { in: brandRes.brandIds }, userId: { not: null } },
-      include: { user: true },
+      include: { user: { include: { homeOutlet: true } } },
     });
 
     // 3. Also include users registered or credited under this brand
     const brandCredits = await prisma.gameplayCredit.findMany({
       where: { brandId: { in: brandRes.brandIds } },
-      include: { user: true },
+      include: { user: { include: { homeOutlet: true } } },
     });
 
     const playerMap = new Map();
@@ -1582,7 +1582,9 @@ app.get(['/api/brands/:brandSlug/players', '/api/players'], async (req, res) => 
           companyName: s.user.companyName || undefined,
           phone: s.user.phone,
           fullPhone: s.user.phone ? (s.user.phone.startsWith('+') ? s.user.phone : `+974 ${s.user.phone}`) : 'N/A',
-          showroom: 'Najma / Barwa',
+          outletId: s.user.homeOutletId || null,
+          outletName: s.user.homeOutlet?.name || null,
+          showroom: s.user.homeOutlet?.name || 'Najma / Barwa',
           bestScore: s.score,
           totalScore: s.score,
           gamesPlayed: 1,
@@ -1605,7 +1607,9 @@ app.get(['/api/brands/:brandSlug/players', '/api/players'], async (req, res) => 
           companyName: t.user.companyName || undefined,
           phone: t.user.phone,
           fullPhone: t.user.phone ? (t.user.phone.startsWith('+') ? t.user.phone : `+974 ${t.user.phone}`) : 'N/A',
-          showroom: 'Showroom Counter',
+          outletId: t.user.homeOutletId || null,
+          outletName: t.user.homeOutlet?.name || null,
+          showroom: t.user.homeOutlet?.name || 'Showroom Counter',
           bestScore: 0,
           totalScore: 0,
           gamesPlayed: 0,

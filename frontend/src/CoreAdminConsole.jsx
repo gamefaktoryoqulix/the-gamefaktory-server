@@ -1519,7 +1519,7 @@ export default function CoreAdminConsole() {
                           <th>Games Played</th>
                           <th>Best Score</th>
                           <th>Total Score</th>
-                          <th>Showroom / Location</th>
+                          <th>Outlet / Location</th>
                           <th>Last Active</th>
                         </tr>
                       </thead>
@@ -1552,9 +1552,14 @@ export default function CoreAdminConsole() {
                               </span>
                             </td>
                             <td>
-                              <span style={{ fontSize: '0.8rem', color: 'var(--color-gray)' }}>
-                                {player.showroom || 'Showroom'}
-                              </span>
+                              <div style={{ fontSize: '0.82rem', color: 'var(--color-gray)', fontWeight: 500 }}>
+                                {player.outletName || player.showroom || 'Showroom'}
+                              </div>
+                              {player.outletId && (
+                                <div style={{ fontSize: '0.7rem', color: 'var(--color-muted)' }}>
+                                  ID: {player.outletId}
+                                </div>
+                              )}
                             </td>
                             <td>
                               <span style={{ fontSize: '0.78rem', color: 'var(--color-muted)' }}>
