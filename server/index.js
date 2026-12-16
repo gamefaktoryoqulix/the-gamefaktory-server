@@ -1719,7 +1719,7 @@ app.post('/api/superadmin/login', async (req, res) => {
 
     const brandSlug = String(brandInput).trim().toLowerCase();
     const brandRes = await resolveBrandAndAliases(brandSlug);
-    if (brandRes && user.brandId && !brandRes.matchesBrandId(user.brandId)) {
+    if (brandRes && user.brandId && !brandRes.brandIds.includes(user.brandId)) {
       return res.status(403).json({ success: false, error: `Access denied for brand '${brandSlug}'` });
     }
 
