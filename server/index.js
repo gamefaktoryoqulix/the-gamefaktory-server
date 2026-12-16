@@ -1807,6 +1807,55 @@ app.post('/api/superadmin/login', async (req, res) => {
   }
 });
 
+// Outlet Admin Login Verification
+app.post('/api/outlet/login', async (req, res) => {
+  try {
+    const { brand: brandInput = 'mouzy', email, password } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: 'Email and password are required' });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { email: cleanEmail },
+          { username: cleanEmail },
+        ],
+      },
+      include: { outlet: true },
+    });
+
+    if (!user || !user.password || !verifyAdminPassword(password, user.password)) {
+      return res.status(401).json({ success: false, error: 'Invalid credentials' });
+    }
+
+    if (user.role !== 'OUTLET_ADMIN') {
+      return res.status(403).json({ success: false, error: 'Access denied: OUTLET_ADMIN role required' });
+    }
+
+    const brandSlug = String(brandInput).trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (brandRes && user.brandId && !brandRes.brandIds.includes(user.brandId)) {
+      return res.status(403).json({ success: false, error: `Access denied for brand '${brandSlug}'` });
+    }
+
+    return res.json({
+      success: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        role: 'OUTLET_ADMIN',
+        outletId: user.outletId || null,
+        outletName: user.outlet?.name || user.name || user.outletId || null,
+      },
+    });
+  } catch (error) {
+    console.error('[Outlet Login Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to authenticate outlet admin' });
+  }
+});
+
 // SuperAdmin Outlets List
 app.get('/api/superadmin/outlets', async (req, res) => {
   try {
