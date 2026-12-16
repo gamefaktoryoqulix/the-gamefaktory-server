@@ -1959,10 +1959,14 @@ app.delete('/api/brands/mouzy/profile', async (req, res) => {
       await tx.qrToken.updateMany({ where: { userId: user.id }, data: { userId: null } });
       await tx.rewardCoupon.deleteMany({ where: { userId: user.id } });
       if (user.phone) {
-        await tx.userCoupon.deleteMany({ where: { userPhone: user.phone } });
-        await tx.dailyWinner.deleteMany({ where: { userPhone: user.phone } });
+        if (tx.token) await tx.token.updateMany({ where: { ownerPhone: user.phone }, data: { ownerPhone: null } });
+        if (tx.userCoupon) await tx.userCoupon.deleteMany({ where: { userPhone: user.phone } });
+        if (tx.dailyWinner) await tx.dailyWinner.deleteMany({ where: { userPhone: user.phone } });
       }
-      await tx.suspiciousAccount.deleteMany({ where: { userId: user.id } });
+      if (tx.weeklySpecialGift) await tx.weeklySpecialGift.updateMany({ where: { winnerUserId: user.id }, data: { winnerUserId: null } });
+      if (tx.suspiciousAccount) {
+        try { await tx.suspiciousAccount.deleteMany({ where: { userId: user.id } }); } catch (_) {}
+      }
       await tx.session.deleteMany({ where: { userId: user.id } });
       await tx.account.deleteMany({ where: { userId: user.id } });
       await tx.user.delete({ where: { id: user.id } });
