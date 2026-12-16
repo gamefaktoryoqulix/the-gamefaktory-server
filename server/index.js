@@ -1856,6 +1856,44 @@ app.delete('/api/superadmin/outlets/:uniqueId', async (req, res) => {
   }
 });
 
+// SuperAdmin Coupons List
+app.get('/api/superadmin/coupons', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const search = (req.query.search || '').trim();
+
+    const coupons = await prisma.userCoupon.findMany({
+      where: {
+        brandSlug,
+        ...(search
+          ? {
+              OR: [
+                { couponCode: { contains: search, mode: 'insensitive' } },
+                { userPhone: { contains: search, mode: 'insensitive' } },
+                { playerName: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return res.json({
+      coupons: coupons.map((c) => ({
+        couponCode: c.couponCode,
+        rewardLabel: c.rewardLabel,
+        playerName: c.playerName,
+        phone: c.userPhone,
+        redeemed: c.redeemed,
+        createdAt: c.createdAt,
+      })),
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Coupons Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch superadmin coupons' });
+  }
+});
+
 // SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
 app.get('/api/superadmin/players', async (req, res) => {
   try {
@@ -3079,6 +3117,38 @@ app.get('/api/game/rewards/my-coupons', async (req, res) => {
   } catch (error) {
     console.error('[Mouzy My Coupons Error]:', error);
     return res.status(500).json({ success: false, error: 'Failed to fetch coupons' });
+  }
+});
+
+app.post('/api/game/rewards/verify-coupon', async (req, res) => {
+  try {
+    const { couponCode, outletId } = req.body || {};
+    const cleanCode = String(couponCode || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return res.status(400).json({ success: false, error: 'couponCode is required' });
+    }
+
+    const coupon = await prisma.userCoupon.findUnique({ where: { couponCode: cleanCode } });
+    if (!coupon) {
+      return res.status(404).json({ success: false, error: 'Coupon not found' });
+    }
+    if (coupon.redeemed) {
+      return res.status(400).json({ success: false, error: 'Coupon already redeemed' });
+    }
+
+    await prisma.userCoupon.update({
+      where: { id: coupon.id },
+      data: {
+        redeemed: true,
+        redeemedAt: new Date(),
+        ...(outletId ? { outletId: String(outletId).trim() } : {}),
+      },
+    });
+
+    return res.json({ success: true, message: 'Coupon successfully redeemed in store' });
+  } catch (error) {
+    console.error('[Mouzy Verify Coupon Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to verify coupon' });
   }
 });
 
