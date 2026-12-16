@@ -2389,14 +2389,12 @@ app.get('/api/brands/mouzy/leaderboard/all-time', async (req, res) => {
     });
 
     const leaderboard = members.map((m, idx) => ({
+      id: m.userId,
       rank: idx + 1,
-      userId: m.userId,
       name: m.user?.name || 'Player',
-      phone: m.user?.phone || null,
-      homeOutletId: m.homeOutletId || null,
       homeOutlet: m.homeOutlet?.name || m.homeOutletId || null,
+      homeOutletId: m.homeOutletId || null,
       highScore: m.highScore ?? 0,
-      bestScore: m.highScore ?? 0,
       dailyHighScore: m.dailyHighScore ?? 0,
       totalScore: Number(m.totalScore ?? 0),
       score: sortBy === 'highScore' ? (m.highScore ?? 0) : Number(m.totalScore ?? 0),
