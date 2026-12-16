@@ -2764,6 +2764,159 @@ const BRAND_REWARDS_CATALOG = {
 };
 
 // Endpoint 1: Claim Coupon (User Intent)
+// Store Rewards & Coupon Redemption (Mouzy / ZuzyRun)
+function generateMouzyCouponCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = 'MZ-';
+  for (let i = 0; i < 6; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
+}
+
+app.post('/api/game/rewards/redeem', async (req, res) => {
+  try {
+    const {
+      brand: brandInput = 'mouzy',
+      phone,
+      playerId,
+      rewardId,
+      rewardLabel,
+      points: rawPoints,
+      pointsRequired,
+    } = req.body || {};
+
+    const points = parseInt(rawPoints ?? pointsRequired, 10);
+    if ((!phone && !playerId) || !rewardLabel || isNaN(points) || points <= 0) {
+      return res.status(400).json({ success: false, error: 'phone/playerId, rewardLabel, and positive points are required' });
+    }
+
+    const brandSlug = String(brandInput).trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    const brand = brandRes ? brandRes.primary : null;
+
+    const digitsOnly = String(phone || '').replace(/\D/g, '');
+    const user = await prisma.user.findFirst({
+      where: playerId
+        ? { id: playerId }
+        : {
+            OR: [
+              { phone: String(phone).trim() },
+              ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+            ],
+          },
+    });
+
+    if (!user || !user.phone) {
+      return res.status(404).json({ success: false, error: 'Player not found' });
+    }
+
+    const member = brandRes
+      ? await prisma.brandMember.findFirst({
+          where: { userId: user.id, brandId: { in: brandRes.brandIds } },
+        })
+      : null;
+
+    const currentScore = Number(member ? member.totalScore : user.totalScore);
+    if (currentScore < points) {
+      return res.status(400).json({ success: false, error: 'Insufficient points', totalScore: currentScore });
+    }
+
+    const couponCode = generateMouzyCouponCode();
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updatedUser = await tx.user.update({
+        where: { id: user.id },
+        data: { totalScore: { decrement: BigInt(points) } },
+      });
+
+      let newTotalScore = Number(updatedUser.totalScore);
+      if (member) {
+        const updatedMember = await tx.brandMember.update({
+          where: { id: member.id },
+          data: { totalScore: { decrement: BigInt(points) } },
+        });
+        newTotalScore = Number(updatedMember.totalScore);
+      }
+
+      const coupon = await tx.userCoupon.create({
+        data: {
+          couponCode,
+          brandSlug,
+          brandId: brand ? brand.id : null,
+          userPhone: user.phone,
+          playerName: user.name || 'Player',
+          rewardLabel: String(rewardLabel).trim(),
+          pointsSpent: points,
+          redeemed: false,
+          outletId: member?.homeOutletId || user.homeOutletId || null,
+        },
+      });
+
+      return { newTotalScore, coupon };
+    });
+
+    return res.json({
+      success: true,
+      couponCode: result.coupon.couponCode,
+      totalScore: result.newTotalScore,
+      coupon: {
+        id: result.coupon.id.toString(),
+        couponCode: result.coupon.couponCode,
+        rewardId: rewardId || null,
+        rewardLabel: result.coupon.rewardLabel,
+        pointsSpent: result.coupon.pointsSpent,
+        redeemed: result.coupon.redeemed,
+        redeemedAt: result.coupon.redeemedAt,
+        createdAt: result.coupon.createdAt,
+        outletId: result.coupon.outletId,
+      },
+    });
+  } catch (error) {
+    console.error('[Mouzy Rewards Redeem Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to redeem reward' });
+  }
+});
+
+app.get('/api/game/rewards/my-coupons', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const rawPhone = (req.query.phone || '').trim();
+    if (!rawPhone) {
+      return res.status(400).json({ success: false, error: 'phone query parameter is required' });
+    }
+
+    const digitsOnly = rawPhone.replace(/\D/g, '');
+    const coupons = await prisma.userCoupon.findMany({
+      where: {
+        brandSlug,
+        OR: [
+          { userPhone: rawPhone },
+          ...(digitsOnly ? [{ userPhone: { endsWith: digitsOnly.slice(-10) } }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return res.json({
+      success: true,
+      coupons: coupons.map((c) => ({
+        id: c.id.toString(),
+        couponCode: c.couponCode,
+        rewardLabel: c.rewardLabel,
+        pointsSpent: c.pointsSpent,
+        redeemed: c.redeemed,
+        redeemedAt: c.redeemedAt,
+        createdAt: c.createdAt,
+        outletId: c.outletId,
+      })),
+    });
+  } catch (error) {
+    console.error('[Mouzy My Coupons Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to fetch coupons' });
+  }
+});
+
 app.post(['/api/coupons/claim', '/api/brands/:brandSlug/coupons/claim'], async (req, res) => {
   try {
     const brandSlugInput = req.params.brandSlug || req.body.brandSlug || req.body.brand || 'popular-electricals-qatar';
