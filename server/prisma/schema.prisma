@@ -415,19 +415,3 @@ model DailyWinner {
   @@index([winId], name: "idx_daily_winners_code")
   @@index([winDate])
 }
-
-model SuspiciousAccount {
-  id                String   @id @default(uuid())
-  brand             String   @default("mouzy") @db.VarChar(64)
-  userId            String?  @map("user_id")
-  phone             String?  @db.VarChar(32)
-  sessionId         String?  @map("session_id")
-  score             Int
-  timePlayedSeconds Float    @map("time_played_seconds")
-  reason            String
-  flaggedAt         DateTime @default(now()) @map("flagged_at")
-
-  @@map("suspicious_accounts")
-  @@index([brand, phone])
-  @@index([userId])
-}

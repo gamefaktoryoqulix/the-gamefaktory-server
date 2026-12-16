@@ -2032,6 +2032,17 @@ app.post('/api/superadmin/tokens/batch', async (req, res) => {
       skipDuplicates: true,
     });
 
+    if (prisma.tokenHistory) {
+      await prisma.tokenHistory.create({
+        data: {
+          brand: brandSlug,
+          setName: setName || `Mouzy_Tokens_${pages || 1}pg_${Date.now()}`,
+          pages: parseInt(pages, 10) || 1,
+          coupons: parseInt(coupons, 10) || cleanIds.length,
+        },
+      }).catch(() => {});
+    }
+
     return res.status(201).json({
       success: true,
       count: result.count,
@@ -2042,6 +2053,30 @@ app.post('/api/superadmin/tokens/batch', async (req, res) => {
   } catch (error) {
     console.error('[SuperAdmin Batch Tokens Error]:', error);
     return res.status(500).json({ success: false, error: 'Failed to save batch tokens' });
+  }
+});
+
+app.get('/api/superadmin/tokens/history', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    if (!prisma.tokenHistory) {
+      return res.json({ history: [] });
+    }
+    const history = await prisma.tokenHistory.findMany({
+      where: { brand: brandSlug },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        setName: true,
+        pages: true,
+        coupons: true,
+        createdAt: true,
+      },
+    });
+    return res.json({ history });
+  } catch (error) {
+    console.error('[SuperAdmin Token History Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch token history' });
   }
 });
 
