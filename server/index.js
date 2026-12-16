@@ -1737,6 +1737,42 @@ app.post('/api/superadmin/login', async (req, res) => {
   }
 });
 
+// SuperAdmin Outlets List
+app.get('/api/superadmin/outlets', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (!brandRes) {
+      return res.json({ outlets: [] });
+    }
+
+    const outlets = await prisma.outlet.findMany({
+      where: { brandId: { in: brandRes.brandIds } },
+      include: {
+        admins: {
+          where: { role: 'OUTLET_ADMIN' },
+          select: { email: true },
+          take: 1,
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return res.json({
+      outlets: outlets.map((o) => ({
+        uniqueId: o.id,
+        name: o.name,
+        place: o.place,
+        email: o.admins[0]?.email || null,
+        status: o.status,
+      })),
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Outlets Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch superadmin outlets' });
+  }
+});
+
 // SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
 app.get('/api/superadmin/players', async (req, res) => {
   try {
