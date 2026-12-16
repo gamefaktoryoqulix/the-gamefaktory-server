@@ -2364,6 +2364,57 @@ setInterval(async () => {
 }, 60000);
 
 
+// 5b.0 MOUZY ALL-TIME LEADERBOARD (Outlet-filtered, default totalScore DESC, limit=50)
+app.get('/api/brands/mouzy/leaderboard/all-time', async (req, res) => {
+  try {
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const outletId = (req.query.outletId || '').trim();
+    const sortBy = req.query.sortBy === 'highScore' ? 'highScore' : 'totalScore';
+
+    const brandRes = await resolveBrandAndAliases('mouzy');
+    if (!brandRes) {
+      return res.json({ success: true, period: 'ALL_TIME', count: 0, leaderboard: [] });
+    }
+
+    const whereClause = {
+      brandId: { in: brandRes.brandIds },
+      ...(outletId && outletId.toLowerCase() !== 'all' ? { homeOutletId: outletId } : {}),
+    };
+
+    const members = await prisma.brandMember.findMany({
+      where: whereClause,
+      include: { user: true, homeOutlet: true },
+      orderBy: sortBy === 'highScore' ? { highScore: 'desc' } : { totalScore: 'desc' },
+      take: limit,
+    });
+
+    const leaderboard = members.map((m, idx) => ({
+      rank: idx + 1,
+      userId: m.userId,
+      name: m.user?.name || 'Player',
+      phone: m.user?.phone || null,
+      homeOutletId: m.homeOutletId || null,
+      homeOutlet: m.homeOutlet?.name || m.homeOutletId || null,
+      highScore: m.highScore ?? 0,
+      bestScore: m.highScore ?? 0,
+      dailyHighScore: m.dailyHighScore ?? 0,
+      totalScore: Number(m.totalScore ?? 0),
+      score: sortBy === 'highScore' ? (m.highScore ?? 0) : Number(m.totalScore ?? 0),
+      lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
+    }));
+
+    return res.json({
+      success: true,
+      period: 'ALL_TIME',
+      count: leaderboard.length,
+      leaderboard,
+    });
+  } catch (error) {
+    console.error('[Mouzy All-Time Leaderboard Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch Mouzy all-time leaderboard' });
+  }
+});
+
 // 5b. ALL-TIME LEADERBOARD: Ranked by Cumulative Total Score across all games
 app.get([
   '/api/leaderboard/all-time',
