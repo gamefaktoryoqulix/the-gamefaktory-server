@@ -893,10 +893,22 @@ app.get('/api/brands/mouzy/tokens/:tokenId', async (req, res) => {
 
     const v1Token = await prisma.token.findUnique({ where: { tokenId: cleanTokenId } });
     if (v1Token) {
-      const isExpired =
-        v1Token.status !== 'active' ||
-        v1Token.livesLeft <= 0 ||
-        (v1Token.expiresAt ? new Date(v1Token.expiresAt) < new Date() : false);
+      const now = new Date();
+      if (v1Token.expiresAt && new Date(v1Token.expiresAt) < now) {
+        await prisma.token.delete({ where: { tokenId: v1Token.tokenId } }).catch(() => {});
+        return res.json({ tokenId: v1Token.tokenId, lives: 0, expired: true });
+      }
+
+      // First scan: set expiresAt to 30 days from now if not set yet
+      if (!v1Token.expiresAt) {
+        const thirtyDays = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+        await prisma.token.update({
+          where: { tokenId: v1Token.tokenId },
+          data: { expiresAt: thirtyDays },
+        });
+      }
+
+      const isExpired = v1Token.status !== 'active' || v1Token.livesLeft <= 0;
 
       return res.json({
         tokenId: v1Token.tokenId,
@@ -1107,21 +1119,37 @@ app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
       const v1Token = await prisma.token.findUnique({ where: { tokenId: cleanTokenId } });
 
       if (v1Token) {
+        const now = new Date();
+        if (v1Token.expiresAt && new Date(v1Token.expiresAt) < now) {
+          await prisma.token.delete({ where: { tokenId: v1Token.tokenId } }).catch(() => {});
+          return res.status(400).json({ success: false, error: 'Token has expired', lives: -1 });
+        }
+        if (v1Token.ownerPhone && user.phone && v1Token.ownerPhone !== user.phone) {
+          return res.status(403).json({ success: false, error: 'Token is locked to another account', lives: -1 });
+        }
         if (v1Token.status !== 'active' || v1Token.livesLeft <= 0) {
           return res.status(400).json({ success: false, error: 'No lives remaining for this token', lives: 0 });
         }
-        if (v1Token.expiresAt && new Date(v1Token.expiresAt) < new Date()) {
-          return res.status(400).json({ success: false, error: 'Token has expired', lives: 0 });
+
+        const updatedLives = v1Token.livesLeft - 1;
+        if (updatedLives <= 0) {
+          await prisma.token.delete({ where: { tokenId: v1Token.tokenId } });
+        } else {
+          const istToday = getISTDateString(now);
+          const endOfTodayIST = new Date(`${istToday}T23:59:59.999+05:30`);
+          await prisma.token.update({
+            where: { tokenId: v1Token.tokenId },
+            data: {
+              livesLeft: updatedLives,
+              status: 'active',
+              ...(!v1Token.ownerPhone && user.phone
+                ? { ownerPhone: user.phone, expiresAt: endOfTodayIST }
+                : {}),
+            },
+          });
         }
-        const updated = await prisma.token.update({
-          where: { tokenId: v1Token.tokenId },
-          data: {
-            livesLeft: { decrement: 1 },
-            status: v1Token.livesLeft - 1 <= 0 ? 'expired' : 'active',
-          },
-        });
-        lives = updated.livesLeft;
-        resolvedTokenId = updated.tokenId;
+        lives = updatedLives;
+        resolvedTokenId = v1Token.tokenId;
       } else {
         const qrToken = await prisma.qrToken.findFirst({
           where: { OR: [{ id: cleanTokenId }, { code: cleanTokenId.toUpperCase() }] },
@@ -1935,6 +1963,43 @@ app.delete('/api/superadmin/outlets/:uniqueId', async (req, res) => {
   } catch (error) {
     console.error('[SuperAdmin Delete Outlet Error]:', error);
     return res.status(500).json({ success: false, error: 'Failed to delete outlet' });
+  }
+});
+
+// SuperAdmin Batch Token Creation (for PDF TokenGenerator)
+app.post('/api/superadmin/tokens/batch', async (req, res) => {
+  try {
+    const { brand: brandInput = 'mouzy', tokenIds, setName, pages, coupons } = req.body || {};
+    if (!Array.isArray(tokenIds) || tokenIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'tokenIds array is required' });
+    }
+
+    const brandSlug = String(brandInput).trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    const brandId = brandRes ? brandRes.primary.id : null;
+
+    const cleanIds = tokenIds.map((t) => String(t).trim()).filter(Boolean);
+    const result = await prisma.token.createMany({
+      data: cleanIds.map((tokenId) => ({
+        tokenId,
+        type: 'global',
+        livesLeft: 3,
+        status: 'active',
+        brandId,
+      })),
+      skipDuplicates: true,
+    });
+
+    return res.status(201).json({
+      success: true,
+      count: result.count,
+      setName: setName || null,
+      pages: pages || null,
+      coupons: coupons || cleanIds.length,
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Batch Tokens Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to save batch tokens' });
   }
 });
 
