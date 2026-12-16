@@ -2300,6 +2300,86 @@ app.get('/api/superadmin/coupons', async (req, res) => {
   }
 });
 
+// SuperAdmin Dashboard Stats
+app.get('/api/superadmin/stats', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (!brandRes) {
+      return res.json({
+        totalPlayers: 0,
+        activePlayers: 0,
+        totalGamesPlayed: 0,
+        newUsersToday: 0,
+        playersToday: 0,
+        gamesPlayedToday: 0,
+        repeatPlayersToday: 0,
+        recentActivity: 'N/A',
+        eventUsers: 0,
+      });
+    }
+
+    const brandIds = brandRes.brandIds;
+    const now = new Date();
+    const todayIST = getISTDateString(now);
+    const startOfTodayIST = new Date(`${todayIST}T00:00:00.000+05:30`);
+
+    const [
+      totalPlayers,
+      activePlayers,
+      totalGamesPlayed,
+      newUsersToday,
+      playersToday,
+      gamesPlayedToday,
+      repeatPlayersToday,
+      latestMember,
+      eventUsers,
+    ] = await Promise.all([
+      prisma.brandMember.count({ where: { brandId: { in: brandIds } } }),
+      prisma.brandMember.count({ where: { brandId: { in: brandIds }, highScore: { gt: 0 } } }),
+      prisma.gameSession.count({ where: { brandId: { in: brandIds }, isCompleted: true } }),
+      prisma.brandMember.count({ where: { brandId: { in: brandIds }, createdAt: { gte: startOfTodayIST } } }),
+      prisma.brandMember.count({ where: { brandId: { in: brandIds }, dailyLastPlayed: todayIST } }),
+      prisma.gameSession.count({
+        where: { brandId: { in: brandIds }, isCompleted: true, completedAt: { gte: startOfTodayIST } },
+      }),
+      prisma.brandMember.count({
+        where: { brandId: { in: brandIds }, dailyLastPlayed: todayIST, createdAt: { lt: startOfTodayIST } },
+      }),
+      prisma.brandMember.findFirst({
+        where: { brandId: { in: brandIds } },
+        orderBy: { lastActiveAt: 'desc' },
+        select: { lastActiveAt: true },
+      }),
+      prisma.brandMember.count({ where: { brandId: { in: brandIds }, registeredVia: 'QR_TOKEN' } }),
+    ]);
+
+    const recentActivity = latestMember?.lastActiveAt
+      ? new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        }).format(new Date(latestMember.lastActiveAt))
+      : 'N/A';
+
+    return res.json({
+      totalPlayers,
+      activePlayers,
+      totalGamesPlayed,
+      newUsersToday,
+      playersToday,
+      gamesPlayedToday,
+      repeatPlayersToday,
+      recentActivity,
+      eventUsers,
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Stats Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch superadmin stats' });
+  }
+});
+
 // SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
 app.get('/api/superadmin/players', async (req, res) => {
   try {
