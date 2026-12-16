@@ -1160,11 +1160,22 @@ app.post('/api/brands/mouzy/sessions/finish', async (req, res) => {
       return res.status(403).json({ success: false, error: 'Session does not belong to this player' });
     }
 
-    // Immediately delete active session so it cannot be replayed
-    await prisma.gameSession.delete({ where: { id: session.id } });
-
     const now = new Date();
     const timePlayedSeconds = Math.max(0.001, (now.getTime() - session.startedAt.getTime()) / 1000);
+
+    // Atomically mark session completed so it cannot be replayed, while preserving history
+    const consumed = await prisma.gameSession.updateMany({
+      where: { id: session.id, isCompleted: false },
+      data: {
+        isCompleted: true,
+        score,
+        duration: Math.round(timePlayedSeconds),
+        completedAt: now,
+      },
+    });
+    if (consumed.count === 0) {
+      return res.status(404).json({ success: false, error: 'Active session not found or already consumed' });
+    }
 
     // Anti-Cheat Velocity Check
     if (score >= 15000 || score / timePlayedSeconds > 100) {
