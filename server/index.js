@@ -2032,15 +2032,38 @@ app.post('/api/superadmin/tokens/batch', async (req, res) => {
       skipDuplicates: true,
     });
 
+    const historySetName = setName || `Mouzy_Tokens_${pages || 1}pg_${Date.now()}`;
+    const historyPages = parseInt(pages, 10) || 1;
+    const historyCoupons = parseInt(coupons, 10) || cleanIds.length;
+
     if (prisma.tokenHistory) {
       await prisma.tokenHistory.create({
         data: {
           brand: brandSlug,
-          setName: setName || `Mouzy_Tokens_${pages || 1}pg_${Date.now()}`,
-          pages: parseInt(pages, 10) || 1,
-          coupons: parseInt(coupons, 10) || cleanIds.length,
+          setName: historySetName,
+          pages: historyPages,
+          coupons: historyCoupons,
         },
       }).catch(() => {});
+    } else {
+      await prisma.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS token_history (
+          id TEXT PRIMARY KEY,
+          brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+          set_name TEXT NOT NULL,
+          pages INT NOT NULL DEFAULT 1,
+          coupons INT NOT NULL DEFAULT 36,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
+      );
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO token_history (id, brand, set_name, pages, coupons, created_at) VALUES ($1, $2, $3, $4, $5, NOW())`,
+        crypto.randomUUID(),
+        brandSlug,
+        historySetName,
+        historyPages,
+        historyCoupons
+      );
     }
 
     return res.status(201).json({
@@ -2059,21 +2082,39 @@ app.post('/api/superadmin/tokens/batch', async (req, res) => {
 app.get('/api/superadmin/tokens/history', async (req, res) => {
   try {
     const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
-    if (!prisma.tokenHistory) {
-      return res.json({ history: [] });
+    if (prisma.tokenHistory) {
+      const history = await prisma.tokenHistory.findMany({
+        where: { brand: brandSlug },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          setName: true,
+          pages: true,
+          coupons: true,
+          createdAt: true,
+        },
+      });
+      return res.json({ history });
     }
-    const history = await prisma.tokenHistory.findMany({
-      where: { brand: brandSlug },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        setName: true,
-        pages: true,
-        coupons: true,
-        createdAt: true,
-      },
-    });
-    return res.json({ history });
+
+    await prisma.$executeRawUnsafe(
+      `CREATE TABLE IF NOT EXISTS token_history (
+        id TEXT PRIMARY KEY,
+        brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+        set_name TEXT NOT NULL,
+        pages INT NOT NULL DEFAULT 1,
+        coupons INT NOT NULL DEFAULT 36,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    );
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT id, set_name AS "setName", pages, coupons, created_at AS "createdAt"
+       FROM token_history
+       WHERE brand = $1
+       ORDER BY created_at DESC`,
+      brandSlug
+    );
+    return res.json({ history: rows });
   } catch (error) {
     console.error('[SuperAdmin Token History Error]:', error);
     return res.status(500).json({ error: 'Failed to fetch token history' });
