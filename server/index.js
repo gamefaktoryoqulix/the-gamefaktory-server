@@ -1873,6 +1873,108 @@ app.get('/api/superadmin/players/:id/history', async (req, res) => {
   }
 });
 
+// Mouzy Player Profile (GET & DELETE)
+app.get('/api/brands/mouzy/profile', async (req, res) => {
+  try {
+    const rawPhone = (req.query.phone || '').trim();
+    if (!rawPhone) {
+      return res.status(400).json({ error: 'phone query parameter is required' });
+    }
+
+    const brandRes = await resolveBrandAndAliases('mouzy');
+    const digitsOnly = rawPhone.replace(/\D/g, '');
+
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { phone: rawPhone },
+          ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+        ],
+      },
+      include: { homeOutlet: true },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Player not found' });
+    }
+
+    let member = null;
+    let totalGames = 0;
+    if (brandRes) {
+      [member, totalGames] = await Promise.all([
+        prisma.brandMember.findFirst({
+          where: { userId: user.id, brandId: { in: brandRes.brandIds } },
+          include: { homeOutlet: true },
+        }),
+        prisma.gameSession.count({
+          where: { userId: user.id, brandId: { in: brandRes.brandIds }, isCompleted: true },
+        }),
+      ]);
+    }
+
+    return res.json({
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      homeOutlet: member?.homeOutlet?.name || user.homeOutlet?.name || member?.homeOutletId || user.homeOutletId || null,
+      homeOutletId: member?.homeOutletId || user.homeOutletId || null,
+      highScore: member?.highScore ?? user.highScore ?? 0,
+      totalScore: Number(member?.totalScore ?? user.totalScore ?? 0),
+      totalGames,
+      createdAt: user.createdAt,
+    });
+  } catch (error) {
+    console.error('[Mouzy Profile GET Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch profile' });
+  }
+});
+
+app.delete('/api/brands/mouzy/profile', async (req, res) => {
+  try {
+    const { phone, playerId } = req.body || {};
+    if (!phone && !playerId) {
+      return res.status(400).json({ success: false, error: 'phone or playerId is required' });
+    }
+
+    const digitsOnly = String(phone || '').replace(/\D/g, '');
+    const user = await prisma.user.findFirst({
+      where: playerId
+        ? { id: playerId }
+        : {
+            OR: [
+              { phone: String(phone).trim() },
+              ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+            ],
+          },
+    });
+
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'Player not found' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.gameSession.deleteMany({ where: { userId: user.id } });
+      await tx.brandMember.deleteMany({ where: { userId: user.id } });
+      await tx.gameplayCredit.deleteMany({ where: { userId: user.id } });
+      await tx.qrToken.updateMany({ where: { userId: user.id }, data: { userId: null } });
+      await tx.rewardCoupon.deleteMany({ where: { userId: user.id } });
+      if (user.phone) {
+        await tx.userCoupon.deleteMany({ where: { userPhone: user.phone } });
+        await tx.dailyWinner.deleteMany({ where: { userPhone: user.phone } });
+      }
+      await tx.suspiciousAccount.deleteMany({ where: { userId: user.id } });
+      await tx.session.deleteMany({ where: { userId: user.id } });
+      await tx.account.deleteMany({ where: { userId: user.id } });
+      await tx.user.delete({ where: { id: user.id } });
+    });
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('[Mouzy Profile DELETE Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to delete profile' });
+  }
+});
+
 app.get([
   '/api/player/stats',
   '/api/brands/:brandSlug/player/stats',
