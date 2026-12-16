@@ -2121,6 +2121,98 @@ app.get('/api/superadmin/tokens/history', async (req, res) => {
   }
 });
 
+// Mouzy Player Reviews (Submit & SuperAdmin List)
+app.post('/api/brands/mouzy/reviews', async (req, res) => {
+  try {
+    const { playerId, playerName, outlet, rating, feedback, gamesPlayed } = req.body || {};
+    const parsedRating = parseInt(rating, 10);
+    if (isNaN(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+      return res.status(400).json({ success: false, error: 'rating (1-5) is required' });
+    }
+
+    await prisma.$executeRawUnsafe(
+      `CREATE TABLE IF NOT EXISTS player_reviews (
+        id TEXT PRIMARY KEY,
+        brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+        player_id TEXT,
+        player_name TEXT,
+        outlet TEXT,
+        rating INT NOT NULL,
+        feedback TEXT,
+        games_played INT DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    );
+
+    const id = crypto.randomUUID();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO player_reviews (id, brand, player_id, player_name, outlet, rating, feedback, games_played, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+      id,
+      'mouzy',
+      playerId ? String(playerId) : null,
+      playerName ? String(playerName).trim() : null,
+      outlet ? String(outlet).trim() : null,
+      parsedRating,
+      feedback ? String(feedback).trim() : '',
+      parseInt(gamesPlayed, 10) || 0
+    );
+
+    return res.status(201).json({ success: true, id });
+  } catch (error) {
+    console.error('[Mouzy Review Submit Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to save review' });
+  }
+});
+
+app.get('/api/superadmin/reviews', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const scope = (req.query.scope || 'all').trim().toLowerCase();
+
+    await prisma.$executeRawUnsafe(
+      `CREATE TABLE IF NOT EXISTS player_reviews (
+        id TEXT PRIMARY KEY,
+        brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+        player_id TEXT,
+        player_name TEXT,
+        outlet TEXT,
+        rating INT NOT NULL,
+        feedback TEXT,
+        games_played INT DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    );
+
+    let rows;
+    if (scope === 'today') {
+      const todayIST = getISTDateString(new Date());
+      rows = await prisma.$queryRawUnsafe(
+        `SELECT id, player_id AS "playerId", player_name AS "playerName", outlet, rating, feedback, games_played AS "gamesPlayed", created_at AS "createdAt"
+         FROM player_reviews
+         WHERE brand = $1
+           AND TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') = $2
+         ORDER BY created_at DESC`,
+        brandSlug,
+        todayIST
+      );
+    } else {
+      rows = await prisma.$queryRawUnsafe(
+        `SELECT id, player_id AS "playerId", player_name AS "playerName", outlet, rating, feedback, games_played AS "gamesPlayed", created_at AS "createdAt"
+         FROM player_reviews
+         WHERE brand = $1
+         ORDER BY created_at DESC`,
+        brandSlug
+      );
+    }
+
+    return res.json({ reviews: rows });
+  } catch (error) {
+    console.error('[SuperAdmin Reviews Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch reviews' });
+  }
+});
+
 // SuperAdmin Coupons List
 app.get('/api/superadmin/coupons', async (req, res) => {
   try {
