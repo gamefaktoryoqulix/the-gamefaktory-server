@@ -1757,6 +1757,77 @@ app.get('/api/superadmin/players', async (req, res) => {
   }
 });
 
+// SuperAdmin Single Player Run History
+app.get('/api/superadmin/players/:id/history', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const identifier = decodeURIComponent(req.params.id || '').trim();
+    if (!identifier) {
+      return res.status(400).json({ error: 'Player id or phone is required' });
+    }
+
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (!brandRes) {
+      return res.json({ totalGames: 0, gamesToday: 0, scores: [] });
+    }
+
+    const digitsOnly = identifier.replace(/\D/g, '');
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { id: identifier },
+          { phone: identifier },
+          ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+        ],
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Player not found' });
+    }
+
+    const sessions = await prisma.gameSession.findMany({
+      where: {
+        brandId: { in: brandRes.brandIds },
+        userId: user.id,
+        isCompleted: true,
+      },
+      orderBy: { completedAt: 'desc' },
+      select: {
+        score: true,
+        completedAt: true,
+        startedAt: true,
+        tokenId: true,
+        tokenCode: true,
+      },
+    });
+
+    const todayIST = getISTDateString(new Date());
+    let gamesToday = 0;
+
+    const scores = sessions.map((s) => {
+      const playedDate = s.completedAt || s.startedAt;
+      if (playedDate && getISTDateString(playedDate) === todayIST) {
+        gamesToday += 1;
+      }
+      return {
+        score: s.score,
+        playedat: playedDate,
+        tokenId: s.tokenId || s.tokenCode || null,
+      };
+    });
+
+    return res.json({
+      totalGames: scores.length,
+      gamesToday,
+      scores,
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Player History Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch player history' });
+  }
+});
+
 app.get([
   '/api/player/stats',
   '/api/brands/:brandSlug/player/stats',
