@@ -884,6 +884,51 @@ app.post(['/api/v1/tokens/batch-create', '/api/brands/:brandSlug/tokens/batch-cr
 });
 
 // 2b. List All Tokens for a Brand (with Attached User & Lives Left)
+app.get('/api/brands/mouzy/tokens/:tokenId', async (req, res) => {
+  try {
+    const cleanTokenId = decodeURIComponent(req.params.tokenId || '').trim();
+    if (!cleanTokenId) {
+      return res.status(400).json({ error: 'tokenId is required' });
+    }
+
+    const v1Token = await prisma.token.findUnique({ where: { tokenId: cleanTokenId } });
+    if (v1Token) {
+      const isExpired =
+        v1Token.status !== 'active' ||
+        v1Token.livesLeft <= 0 ||
+        (v1Token.expiresAt ? new Date(v1Token.expiresAt) < new Date() : false);
+
+      return res.json({
+        tokenId: v1Token.tokenId,
+        lives: Math.max(0, v1Token.livesLeft),
+        expired: isExpired,
+      });
+    }
+
+    const qrToken = await prisma.qrToken.findFirst({
+      where: { OR: [{ id: cleanTokenId }, { code: cleanTokenId.toUpperCase() }] },
+    });
+
+    if (!qrToken) {
+      return res.status(404).json({ error: 'Token not found', tokenId: cleanTokenId, lives: 0, expired: true });
+    }
+
+    const isExpired =
+      qrToken.status !== 'ACTIVE' ||
+      qrToken.livesRemaining <= 0 ||
+      (qrToken.expiresAt ? new Date(qrToken.expiresAt) < new Date() : false);
+
+    return res.json({
+      tokenId: qrToken.code,
+      lives: Math.max(0, qrToken.livesRemaining),
+      expired: isExpired,
+    });
+  } catch (error) {
+    console.error('[Mouzy Token Lookup Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch token status' });
+  }
+});
+
 app.get(['/api/brands/:brandSlug/tokens', '/api/tokens'], async (req, res) => {
   try {
     const brandSlug = (req.params.brandSlug || req.query.brand || req.query.brandSlug || 'popular').trim().toLowerCase();
