@@ -1773,6 +1773,89 @@ app.get('/api/superadmin/outlets', async (req, res) => {
   }
 });
 
+// SuperAdmin Update Outlet
+app.put('/api/superadmin/outlets/:uniqueId', async (req, res) => {
+  try {
+    const uniqueId = decodeURIComponent(req.params.uniqueId || '').trim();
+    const { name, place, email } = req.body || {};
+    if (!uniqueId) {
+      return res.status(400).json({ success: false, error: 'uniqueId is required' });
+    }
+
+    const existing = await prisma.outlet.findUnique({ where: { id: uniqueId } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Outlet not found' });
+    }
+
+    const updatedOutlet = await prisma.outlet.update({
+      where: { id: uniqueId },
+      data: {
+        ...(name !== undefined ? { name: String(name).trim() } : {}),
+        ...(place !== undefined ? { place: String(place).trim() } : {}),
+      },
+    });
+
+    let adminEmail = null;
+    if (email !== undefined) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      await prisma.user.updateMany({
+        where: { outletId: uniqueId, role: 'OUTLET_ADMIN' },
+        data: {
+          email: cleanEmail,
+          username: cleanEmail,
+          ...(name !== undefined ? { name: String(name).trim() } : {}),
+        },
+      });
+      adminEmail = cleanEmail;
+    } else {
+      const admin = await prisma.user.findFirst({
+        where: { outletId: uniqueId, role: 'OUTLET_ADMIN' },
+        select: { email: true },
+      });
+      adminEmail = admin?.email || null;
+    }
+
+    return res.json({
+      success: true,
+      outlet: {
+        uniqueId: updatedOutlet.id,
+        name: updatedOutlet.name,
+        place: updatedOutlet.place,
+        email: adminEmail,
+        status: updatedOutlet.status,
+      },
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Update Outlet Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to update outlet' });
+  }
+});
+
+// SuperAdmin Delete Outlet
+app.delete('/api/superadmin/outlets/:uniqueId', async (req, res) => {
+  try {
+    const uniqueId = decodeURIComponent(req.params.uniqueId || '').trim();
+    if (!uniqueId) {
+      return res.status(400).json({ success: false, error: 'uniqueId is required' });
+    }
+
+    const existing = await prisma.outlet.findUnique({ where: { id: uniqueId } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Outlet not found' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.deleteMany({ where: { outletId: uniqueId, role: 'OUTLET_ADMIN' } });
+      await tx.outlet.delete({ where: { id: uniqueId } });
+    });
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('[SuperAdmin Delete Outlet Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to delete outlet' });
+  }
+});
+
 // SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
 app.get('/api/superadmin/players', async (req, res) => {
   try {
