@@ -1667,7 +1667,7 @@ app.get('/api/superadmin/players', async (req, res) => {
     const whereClause = {
       brandId: { in: brandRes.brandIds },
       ...(scope === 'today' ? { dailyLastPlayed: todayIST } : {}),
-      ...(outlet ? { homeOutletId: outlet } : {}),
+      ...(outlet && outlet.toLowerCase() !== 'all' ? { homeOutletId: outlet } : {}),
       ...(search
         ? {
             user: {
