@@ -2368,7 +2368,7 @@ setInterval(async () => {
 app.get('/api/brands/mouzy/leaderboard/all-time', async (req, res) => {
   try {
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
-    const outletId = (req.query.outletId || '').trim();
+    const outletId = (req.query.outletId || req.query.outlet || req.query.homeOutletId || '').trim();
     const sortBy = req.query.sortBy === 'highScore' ? 'highScore' : 'totalScore';
 
     const brandRes = await resolveBrandAndAliases('mouzy');
