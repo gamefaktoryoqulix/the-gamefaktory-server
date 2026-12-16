@@ -1015,6 +1015,226 @@ async function resolveSessionUser(userId, phone, brandId, playerName, companyNam
   return guestUser;
 }
 
+// 0. Mouzy / ZuzyRun Dedicated Session Start & Finish (Anti-Cheat + IST Daily High Score)
+function getISTDateString(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
+  try {
+    const { phone, playerId, tokenId } = req.body;
+    if (!phone && !playerId) {
+      return res.status(400).json({ success: false, error: 'phone or playerId is required' });
+    }
+
+    const brandRes = await resolveBrandAndAliases('mouzy');
+    if (!brandRes) {
+      return res.status(404).json({ success: false, error: "Brand 'mouzy' not found" });
+    }
+    const brand = brandRes.primary;
+
+    const digitsOnly = String(phone || '').replace(/\D/g, '');
+    const user = await prisma.user.findFirst({
+      where: playerId
+        ? { id: playerId }
+        : {
+            OR: [
+              { phone: String(phone).trim() },
+              ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+            ],
+          },
+    });
+
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'Player not found' });
+    }
+
+    let lives = null;
+    let resolvedTokenId = null;
+
+    if (tokenId) {
+      const cleanTokenId = String(tokenId).trim();
+      const v1Token = await prisma.token.findUnique({ where: { tokenId: cleanTokenId } });
+
+      if (v1Token) {
+        if (v1Token.status !== 'active' || v1Token.livesLeft <= 0) {
+          return res.status(400).json({ success: false, error: 'No lives remaining for this token', lives: 0 });
+        }
+        if (v1Token.expiresAt && new Date(v1Token.expiresAt) < new Date()) {
+          return res.status(400).json({ success: false, error: 'Token has expired', lives: 0 });
+        }
+        const updated = await prisma.token.update({
+          where: { tokenId: v1Token.tokenId },
+          data: {
+            livesLeft: { decrement: 1 },
+            status: v1Token.livesLeft - 1 <= 0 ? 'expired' : 'active',
+          },
+        });
+        lives = updated.livesLeft;
+        resolvedTokenId = updated.tokenId;
+      } else {
+        const qrToken = await prisma.qrToken.findFirst({
+          where: { OR: [{ id: cleanTokenId }, { code: cleanTokenId.toUpperCase() }] },
+        });
+        if (!qrToken) {
+          return res.status(404).json({ success: false, error: 'Token not found', lives: 0 });
+        }
+        if (qrToken.status !== 'ACTIVE' || qrToken.livesRemaining <= 0) {
+          return res.status(400).json({ success: false, error: 'No lives remaining for this token', lives: 0 });
+        }
+        if (qrToken.expiresAt && new Date(qrToken.expiresAt) < new Date()) {
+          return res.status(400).json({ success: false, error: 'Token has expired', lives: 0 });
+        }
+        const updatedQr = await prisma.qrToken.update({
+          where: { id: qrToken.id },
+          data: {
+            livesRemaining: { decrement: 1 },
+            status: qrToken.livesRemaining - 1 <= 0 ? 'EXHAUSTED' : 'ACTIVE',
+          },
+        });
+        lives = updatedQr.livesRemaining;
+        resolvedTokenId = updatedQr.code;
+      }
+    }
+
+    const sessionId = crypto.randomUUID();
+    const now = new Date();
+
+    await prisma.gameSession.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        brandId: brand.id,
+        tokenCode: resolvedTokenId,
+        tokenId: resolvedTokenId,
+        sessionToken: sessionId,
+        score: 0,
+        isCompleted: false,
+        startedAt: now,
+      },
+    });
+
+    return res.json({
+      sessionId,
+      serverStartTime: now.getTime(),
+      lives,
+    });
+  } catch (error) {
+    console.error('[Mouzy Session Start Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to start Mouzy game session' });
+  }
+});
+
+app.post('/api/brands/mouzy/sessions/finish', async (req, res) => {
+  try {
+    const { sessionId, phone, playerId, score: rawScore } = req.body;
+    const score = Math.max(0, parseInt(rawScore, 10) || 0);
+
+    if (!sessionId || (!phone && !playerId)) {
+      return res.status(400).json({ success: false, error: 'sessionId and phone/playerId are required' });
+    }
+
+    const session = await prisma.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    });
+
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Active session not found or already consumed' });
+    }
+
+    const digitsOnly = String(phone || '').replace(/\D/g, '');
+    const matchesPlayerId = playerId && session.userId === playerId;
+    const matchesPhone =
+      phone &&
+      session.user?.phone &&
+      (session.user.phone === String(phone).trim() ||
+        (digitsOnly && session.user.phone.endsWith(digitsOnly.slice(-10))));
+
+    if (!matchesPlayerId && !matchesPhone) {
+      return res.status(403).json({ success: false, error: 'Session does not belong to this player' });
+    }
+
+    // Immediately delete active session so it cannot be replayed
+    await prisma.gameSession.delete({ where: { id: session.id } });
+
+    const now = new Date();
+    const timePlayedSeconds = Math.max(0.001, (now.getTime() - session.startedAt.getTime()) / 1000);
+
+    // Anti-Cheat Velocity Check
+    if (score >= 15000 || score / timePlayedSeconds > 100) {
+      const reason =
+        score >= 15000
+          ? `Score >= 15000 (${score})`
+          : `Velocity > 100/s (${(score / timePlayedSeconds).toFixed(2)}/s)`;
+      await prisma.suspiciousAccount.create({
+        data: {
+          brand: 'mouzy',
+          userId: session.userId,
+          phone: session.user?.phone || phone || null,
+          sessionId: session.id,
+          score,
+          timePlayedSeconds,
+          reason,
+        },
+      });
+    }
+
+    const todayIST = getISTDateString(now);
+    const currentHigh = session.user.highScore || 0;
+    const newHighScore = Math.max(currentHigh, score);
+    const prevDailyHigh = session.user.dailyLastPlayedAt === todayIST ? (session.user.dailyHighScore || 0) : 0;
+    const newDailyHighScore = Math.max(prevDailyHigh, score);
+
+    const updatedUser = await prisma.user.update({
+      where: { id: session.userId },
+      data: {
+        totalScore: { increment: BigInt(score) },
+        highScore: newHighScore,
+        dailyLastPlayedAt: todayIST,
+        dailyHighScore: newDailyHighScore,
+        lastPlayedAt: now,
+      },
+    });
+
+    await prisma.brandMember.upsert({
+      where: { userId_brandId: { userId: session.userId, brandId: session.brandId } },
+      update: {
+        totalScore: { increment: BigInt(score) },
+        highScore: newHighScore,
+        dailyLastPlayed: todayIST,
+        dailyHighScore: newDailyHighScore,
+        lastActiveAt: now,
+      },
+      create: {
+        userId: session.userId,
+        brandId: session.brandId,
+        homeOutletId: session.user.homeOutletId || null,
+        totalScore: BigInt(score),
+        highScore: newHighScore,
+        dailyLastPlayed: todayIST,
+        dailyHighScore: newDailyHighScore,
+        lastActiveAt: now,
+      },
+    });
+
+    return res.json({
+      success: true,
+      highScore: updatedUser.highScore,
+      totalScore: Number(updatedUser.totalScore),
+      dailyHighScore: updatedUser.dailyHighScore,
+    });
+  } catch (error) {
+    console.error('[Mouzy Session Finish Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to finish Mouzy game session' });
+  }
+});
+
 // 1. Start Game Session / Consume 1 Token Life (Brand & User Isolated)
 app.post(
   [
