@@ -1773,6 +1773,88 @@ app.get('/api/superadmin/outlets', async (req, res) => {
   }
 });
 
+// SuperAdmin Register New Outlet
+app.post('/api/superadmin/outlets', async (req, res) => {
+  try {
+    const { brand: brandInput = 'mouzy', name, place, uniqueId, email, password } = req.body || {};
+    const cleanId = String(uniqueId || '').trim().toLowerCase();
+    const cleanName = String(name || '').trim();
+    const cleanPlace = String(place || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+
+    if (!cleanId || !cleanName || !cleanPlace || !cleanEmail || cleanPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'name, place, uniqueId, email, and password (min 6 chars) are required',
+      });
+    }
+
+    const existingOutlet = await prisma.outlet.findUnique({ where: { id: cleanId } });
+    if (existingOutlet) {
+      return res.status(409).json({ success: false, error: `Outlet ID '${cleanId}' already exists` });
+    }
+
+    const existingUser = await prisma.user.findFirst({
+      where: { OR: [{ email: cleanEmail }, { username: cleanEmail }] },
+    });
+    if (existingUser) {
+      return res.status(409).json({ success: false, error: `Email '${cleanEmail}' is already registered` });
+    }
+
+    const brandSlug = String(brandInput).trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    const brandId = brandRes ? brandRes.primary.id : null;
+
+    const rule = getCountryRule(cleanId);
+    const countryCode = rule ? rule.code : '+91';
+
+    const result = await prisma.$transaction(async (tx) => {
+      const outlet = await tx.outlet.create({
+        data: {
+          id: cleanId,
+          name: cleanName,
+          place: cleanPlace,
+          countryCode,
+          status: 'active',
+          brandId,
+        },
+      });
+
+      const admin = await tx.user.create({
+        data: {
+          name: cleanName,
+          username: cleanEmail,
+          email: cleanEmail,
+          password: hashAdminPassword(cleanPassword),
+          role: 'OUTLET_ADMIN',
+          brandId,
+          outletId: cleanId,
+          emailVerified: true,
+        },
+      });
+
+      return { outlet, admin };
+    });
+
+    return res.status(201).json({
+      success: true,
+      outlet: {
+        uniqueId: result.outlet.id,
+        name: result.outlet.name,
+        place: result.outlet.place,
+        email: result.admin.email,
+        authUid: result.admin.id,
+        createdAt: result.admin.createdAt,
+        status: result.outlet.status,
+      },
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Create Outlet Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to register new outlet' });
+  }
+});
+
 // SuperAdmin Update Outlet
 app.put('/api/superadmin/outlets/:uniqueId', async (req, res) => {
   try {
