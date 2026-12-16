@@ -1635,6 +1635,82 @@ app.get(
 );
 
 // 3b. Dedicated Player Brand Stats Endpoint: Highest Score & Cumulative Total Score for the active brand
+// SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
+app.get('/api/superadmin/players', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const scope = (req.query.scope || 'today').trim().toLowerCase();
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const sortBy = req.query.sortBy === 'totalScore' ? 'totalScore' : 'highScore';
+    const search = (req.query.search || '').trim();
+    const outlet = (req.query.outlet || '').trim();
+
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (!brandRes) {
+      return res.json({ players: [], total: 0, page, totalPages: 0 });
+    }
+
+    const todayIST = getISTDateString(new Date());
+
+    const whereClause = {
+      brandId: { in: brandRes.brandIds },
+      ...(scope === 'today' ? { dailyLastPlayed: todayIST } : {}),
+      ...(outlet ? { homeOutletId: outlet } : {}),
+      ...(search
+        ? {
+            user: {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { phone: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          }
+        : {}),
+    };
+
+    const orderBy =
+      sortBy === 'totalScore'
+        ? { totalScore: 'desc' }
+        : scope === 'today'
+          ? { dailyHighScore: 'desc' }
+          : { highScore: 'desc' };
+
+    const [total, members] = await Promise.all([
+      prisma.brandMember.count({ where: whereClause }),
+      prisma.brandMember.findMany({
+        where: whereClause,
+        include: { user: true, homeOutlet: true },
+        orderBy,
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    const players = members.map((m) => ({
+      id: m.userId,
+      name: m.user?.name || 'Player',
+      phone: m.user?.phone || null,
+      homeOutlet: m.homeOutlet?.name || m.homeOutletId || null,
+      homeOutletId: m.homeOutletId || null,
+      highScore: m.highScore ?? 0,
+      dailyHighScore: m.dailyHighScore ?? 0,
+      totalScore: Number(m.totalScore ?? 0),
+      lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
+    }));
+
+    return res.json({
+      players,
+      total,
+      page,
+      totalPages: Math.ceil(total / limit),
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Players Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch superadmin players' });
+  }
+});
+
 app.get([
   '/api/player/stats',
   '/api/brands/:brandSlug/player/stats',
