@@ -1709,7 +1709,7 @@ app.post('/api/superadmin/login', async (req, res) => {
       },
     });
 
-    if (!user || !user.password || !verifyPassword(password, user.password)) {
+    if (!user || !user.password || !verifyAdminPassword(password, user.password)) {
       return res.status(401).json({ success: false, error: 'Invalid credentials' });
     }
 
