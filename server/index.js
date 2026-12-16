@@ -947,44 +947,86 @@ app.get(['/api/brands/:brandSlug/tokens', '/api/tokens'], async (req, res) => {
     const brandRes = await resolveBrandAndAliases(brandSlug);
     if (!brandRes) return res.status(404).json({ error: `Brand '${brandSlug}' not found` });
 
-    const tokens = await prisma.qrToken.findMany({
-      where: {
-        brandId: { in: brandRes.brandIds }
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            phone: true,
-            email: true
+    const [tokens, v1Tokens] = await Promise.all([
+      prisma.qrToken.findMany({
+        where: {
+          brandId: { in: brandRes.brandIds }
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              email: true
+            }
           }
-        }
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.token.findMany({
+        where: {
+          brandId: { in: brandRes.brandIds }
+        },
+        include: {
+          owner: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              email: true
+            }
+          }
+        },
+        orderBy: { createdAt: 'desc' }
+      })
+    ]);
+
+    const mappedQrTokens = tokens.map((t) => ({
+      id: t.id,
+      code: t.code,
+      gameSlug: t.gameSlug,
+      initialLives: t.initialLives,
+      livesRemaining: t.livesRemaining,
+      status: t.status,
+      claimedAt: t.claimedAt,
+      lastPlayedAt: t.lastPlayedAt,
+      createdAt: t.createdAt,
+      user: t.user ? {
+        id: t.user.id,
+        name: t.user.name || 'Sparky Runner',
+        phone: t.user.phone ? (t.user.phone.startsWith('+') ? t.user.phone : `+974 ${t.user.phone}`) : 'N/A',
+        email: t.user.email
+      } : null
+    }));
+
+    const mappedV1Tokens = v1Tokens.map((t) => ({
+      id: t.tokenId,
+      code: t.tokenId,
+      gameSlug: 'zuzyrun',
+      initialLives: 3,
+      livesRemaining: t.livesLeft,
+      status: t.status.toUpperCase(),
+      claimedAt: null,
+      lastPlayedAt: null,
+      createdAt: t.createdAt,
+      user: t.owner ? {
+        id: t.owner.id,
+        name: t.owner.name || 'Zuzy Runner',
+        phone: t.owner.phone || 'N/A',
+        email: t.owner.email
+      } : null
+    }));
+
+    const combined = [...mappedQrTokens, ...mappedV1Tokens].sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+    );
 
     return res.json({
       success: true,
       brand: brandRes.primary.slug,
-      count: tokens.length,
-      tokens: tokens.map((t) => ({
-        id: t.id,
-        code: t.code,
-        gameSlug: t.gameSlug,
-        initialLives: t.initialLives,
-        livesRemaining: t.livesRemaining,
-        status: t.status,
-        claimedAt: t.claimedAt,
-        lastPlayedAt: t.lastPlayedAt,
-        createdAt: t.createdAt,
-        user: t.user ? {
-          id: t.user.id,
-          name: t.user.name || 'Sparky Runner',
-          phone: t.user.phone ? (t.user.phone.startsWith('+') ? t.user.phone : `+974 ${t.user.phone}`) : 'N/A',
-          email: t.user.email
-        } : null
-      }))
+      count: combined.length,
+      tokens: combined
     });
   } catch (error) {
     console.error('Fetch brand tokens error:', error);
