@@ -1698,17 +1698,52 @@ app.get('/api/superadmin/players', async (req, res) => {
       }),
     ]);
 
-    const players = members.map((m) => ({
-      id: m.userId,
-      name: m.user?.name || 'Player',
-      phone: m.user?.phone || null,
-      homeOutlet: m.homeOutlet?.name || m.homeOutletId || null,
-      homeOutletId: m.homeOutletId || null,
-      highScore: m.highScore ?? 0,
-      dailyHighScore: m.dailyHighScore ?? 0,
-      totalScore: Number(m.totalScore ?? 0),
-      lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
-    }));
+    const userIds = members.map((m) => m.userId);
+    const sessions = userIds.length
+      ? await prisma.gameSession.findMany({
+          where: {
+            brandId: { in: brandRes.brandIds },
+            userId: { in: userIds },
+            isCompleted: true,
+          },
+          orderBy: { completedAt: 'desc' },
+          select: {
+            userId: true,
+            score: true,
+            completedAt: true,
+            startedAt: true,
+            tokenId: true,
+            tokenCode: true,
+          },
+        })
+      : [];
+
+    const sessionsByUser = new Map();
+    for (const s of sessions) {
+      if (!sessionsByUser.has(s.userId)) sessionsByUser.set(s.userId, []);
+      sessionsByUser.get(s.userId).push({
+        score: s.score,
+        playedat: s.completedAt || s.startedAt,
+        tokenId: s.tokenId || s.tokenCode || null,
+      });
+    }
+
+    const players = members.map((m) => {
+      const playerScores = sessionsByUser.get(m.userId) || [];
+      return {
+        id: m.userId,
+        name: m.user?.name || 'Player',
+        phone: m.user?.phone || null,
+        homeOutlet: m.homeOutlet?.name || m.homeOutletId || null,
+        homeOutletId: m.homeOutletId || null,
+        highScore: m.highScore ?? 0,
+        dailyHighScore: m.dailyHighScore ?? 0,
+        totalScore: Number(m.totalScore ?? 0),
+        totalGames: playerScores.length,
+        scores: playerScores,
+        lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
+      };
+    });
 
     return res.json({
       players,
