@@ -1957,7 +1957,14 @@ app.delete('/api/brands/mouzy/profile', async (req, res) => {
       await tx.brandMember.deleteMany({ where: { userId: user.id } });
       await tx.gameplayCredit.deleteMany({ where: { userId: user.id } });
       await tx.qrToken.updateMany({ where: { userId: user.id }, data: { userId: null } });
-      await tx.rewardCoupon.deleteMany({ where: { userId: user.id } });
+      await tx.rewardCoupon.deleteMany({
+        where: {
+          OR: [
+            { customerId: user.id },
+            ...(user.phone ? [{ customerPhone: user.phone }] : []),
+          ],
+        },
+      });
       if (user.phone) {
         if (tx.token) await tx.token.updateMany({ where: { ownerPhone: user.phone }, data: { ownerPhone: null } });
         if (tx.userCoupon) await tx.userCoupon.deleteMany({ where: { userPhone: user.phone } });
