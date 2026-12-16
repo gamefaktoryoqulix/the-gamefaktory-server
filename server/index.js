@@ -1691,6 +1691,52 @@ app.get(
 );
 
 // 3b. Dedicated Player Brand Stats Endpoint: Highest Score & Cumulative Total Score for the active brand
+// SuperAdmin Login Verification
+app.post('/api/superadmin/login', async (req, res) => {
+  try {
+    const { brand: brandInput = 'mouzy', email, password } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: 'Email and password are required' });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { email: cleanEmail },
+          { username: cleanEmail },
+        ],
+      },
+    });
+
+    if (!user || !user.password || !verifyPassword(password, user.password)) {
+      return res.status(401).json({ success: false, error: 'Invalid credentials' });
+    }
+
+    if (user.role !== 'SUPERADMIN') {
+      return res.status(403).json({ success: false, error: 'Access denied: SUPERADMIN role required' });
+    }
+
+    const brandSlug = String(brandInput).trim().toLowerCase();
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (brandRes && user.brandId && !brandRes.matchesBrandId(user.brandId)) {
+      return res.status(403).json({ success: false, error: `Access denied for brand '${brandSlug}'` });
+    }
+
+    return res.json({
+      success: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        role: 'SUPERADMIN',
+      },
+    });
+  } catch (error) {
+    console.error('[SuperAdmin Login Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to authenticate superadmin' });
+  }
+});
+
 // SuperAdmin Paginated Players Endpoint (Today / All-Time, Search, Sort)
 app.get('/api/superadmin/players', async (req, res) => {
   try {
