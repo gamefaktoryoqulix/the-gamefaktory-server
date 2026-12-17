@@ -2429,6 +2429,67 @@ app.post('/api/admin/import-mouzy-batch', async (req, res) => {
   }
 });
 
+// Secret-protected Bulk Import Endpoint for Mouzy Reviews
+app.post('/api/admin/import-mouzy-reviews-batch', async (req, res) => {
+  try {
+    const secret = 'mouzy_import_2026_key';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { reviews } = req.body || {};
+    if (!Array.isArray(reviews) || reviews.length === 0) {
+      return res.status(400).json({ success: false, error: 'reviews array required' });
+    }
+
+    await prisma.$executeRawUnsafe(
+      `CREATE TABLE IF NOT EXISTS player_reviews (
+        id TEXT PRIMARY KEY,
+        brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+        player_id TEXT,
+        player_name TEXT,
+        outlet TEXT,
+        rating INT NOT NULL,
+        feedback TEXT,
+        games_played INT DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    );
+
+    const values = [];
+    const params = [];
+    let idx = 1;
+    for (const r of reviews) {
+      const id = String(r.id || crypto.randomUUID());
+      const createdAt = r.createdAt?._seconds ? new Date(r.createdAt._seconds * 1000) : new Date();
+      values.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++})`);
+      params.push(
+        id,
+        'mouzy',
+        r.playerId ? String(r.playerId) : null,
+        r.playerName ? String(r.playerName).trim() : null,
+        r.outlet ? String(r.outlet).trim() : null,
+        parseInt(r.rating, 10) || 5,
+        r.feedback ? String(r.feedback).trim() : '',
+        parseInt(r.gamesPlayed, 10) || 0,
+        createdAt
+      );
+    }
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO player_reviews (id, brand, player_id, player_name, outlet, rating, feedback, games_played, created_at)
+       VALUES ${values.join(', ')}
+       ON CONFLICT (id) DO NOTHING`,
+      ...params
+    );
+
+    return res.json({ success: true, count: reviews.length });
+  } catch (error) {
+    console.error('[Mouzy Reviews Batch Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Reviews batch import failed' });
+  }
+});
+
 // SuperAdmin Dashboard Stats
 app.get('/api/superadmin/stats', async (req, res) => {
   try {
