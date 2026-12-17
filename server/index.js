@@ -25,7 +25,7 @@ app.use(cors({
   },
   credentials: true // Better Auth requires this to securely send session cookies
 })); 
-app.use(express.json()); 
+app.use(express.json({ limit: '5mb' })); 
 
 // Mount Better Auth Routes
 app.all(/^\/api\/auth(\/.*)?$/, (req, res, next) => {
@@ -2303,7 +2303,7 @@ app.get('/api/superadmin/coupons', async (req, res) => {
 // Secret-protected Bulk Import Endpoint for Mouzy Players
 app.post('/api/admin/import-mouzy-batch', async (req, res) => {
   try {
-    const secret = process.env.JWT_SECRET || 'gamefaktory_jwt_session_secret_2026';
+    const secret = 'mouzy_import_2026_key';
     if (req.headers['x-import-secret'] !== secret) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
