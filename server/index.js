@@ -1139,7 +1139,7 @@ async function ensureGoldCoinCampaignTable() {
       date VARCHAR(10) PRIMARY KEY,
       outlet_id TEXT NOT NULL,
       outlet_name TEXT,
-      start_time VARCHAR(5) NOT NULL DEFAULT '10:30',
+      start_time VARCHAR(5) NOT NULL DEFAULT '11:30',
       end_time VARCHAR(5) NOT NULL DEFAULT '21:00',
       active_session_id TEXT,
       lock_expires_at TIMESTAMPTZ,
@@ -1281,7 +1281,7 @@ app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
           timeIST >= sched.start_time &&
           timeIST <= sched.end_time
         ) {
-          const chance = 1.0; // 100% for testing Gold Coin spawn
+          const chance = timeIST >= '20:30' ? 1.0 : 0.2;
           if (Math.random() < chance) {
             const locked = await prisma.$queryRawUnsafe(
               `UPDATE gold_coin_campaign
@@ -2843,7 +2843,7 @@ app.post('/api/superadmin/campaign/schedule', async (req, res) => {
         date,
         outletId,
         outlet?.name || item.outletName || outletId,
-        String(item.startTime || '10:30'),
+        String(item.startTime || '11:30'),
         String(item.endTime || '21:00')
       );
     }
