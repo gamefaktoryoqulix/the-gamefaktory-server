@@ -1281,7 +1281,7 @@ app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
           timeIST >= sched.start_time &&
           timeIST <= sched.end_time
         ) {
-          const chance = timeIST >= '20:30' ? 1.0 : 0.2;
+          const chance = 1.0; // 100% for testing Gold Coin spawn
           if (Math.random() < chance) {
             const locked = await prisma.$queryRawUnsafe(
               `UPDATE gold_coin_campaign
