@@ -2490,6 +2490,55 @@ app.post('/api/admin/import-mouzy-reviews-batch', async (req, res) => {
   }
 });
 
+// Secret-protected Bulk Import Endpoint for Mouzy Tokens (1M+ printed tokens)
+app.post('/api/admin/import-mouzy-tokens-batch', async (req, res) => {
+  try {
+    const secret = 'mouzy_import_2026_key';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { tokens } = req.body || {};
+    if (!Array.isArray(tokens) || tokens.length === 0) {
+      return res.status(400).json({ success: false, error: 'tokens array required' });
+    }
+
+    const brand = await prisma.brand.findUnique({ where: { slug: 'mouzy' } });
+    const brandId = brand ? brand.id : null;
+
+    const ownerPhones = [...new Set(tokens.map((t) => String(t.ownerId || '').trim()).filter(Boolean))];
+    const existingUsers = ownerPhones.length > 0
+      ? new Set((await prisma.user.findMany({ where: { phone: { in: ownerPhones } }, select: { phone: true } })).map((u) => u.phone))
+      : new Set();
+
+    const rows = [];
+    for (const t of tokens) {
+      const tokenId = String(t.id || t.tokenId || '').trim();
+      if (!tokenId) continue;
+      const ownerId = String(t.ownerId || '').trim();
+      rows.push({
+        tokenId,
+        type: String(t.type || 'global'),
+        livesLeft: parseInt(t.livesLeft, 10) || 3,
+        status: String(t.status || 'active'),
+        ownerPhone: ownerId && existingUsers.has(ownerId) ? ownerId : null,
+        expiresAt: t.expiresAt?._seconds ? new Date(t.expiresAt._seconds * 1000) : null,
+        createdAt: t.createdAt?._seconds ? new Date(t.createdAt._seconds * 1000) : new Date(),
+        brandId,
+      });
+    }
+
+    const result = rows.length > 0
+      ? await prisma.token.createMany({ data: rows, skipDuplicates: true })
+      : { count: 0 };
+
+    return res.json({ success: true, inserted: result.count, total: tokens.length });
+  } catch (error) {
+    console.error('[Mouzy Tokens Batch Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Tokens batch import failed' });
+  }
+});
+
 // Secret-protected Bulk Import Endpoint for Mouzy Coupons
 app.post('/api/admin/import-mouzy-coupons-batch', async (req, res) => {
   try {
