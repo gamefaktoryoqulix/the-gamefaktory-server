@@ -2906,6 +2906,38 @@ app.post('/api/superadmin/campaign/redeem', async (req, res) => {
   }
 });
 
+app.post('/api/superadmin/campaign/reset', async (req, res) => {
+  try {
+    await ensureGoldCoinCampaignTable();
+    const date = String(req.body?.date || getISTDateString(new Date())).trim();
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT coupon_code FROM gold_coin_campaign WHERE date = $1 LIMIT 1`,
+      date
+    );
+    const oldCode = rows[0]?.coupon_code;
+    if (oldCode) {
+      await prisma.userCoupon.deleteMany({ where: { couponCode: oldCode } });
+    }
+    await prisma.$executeRawUnsafe(
+      `UPDATE gold_coin_campaign
+       SET claimed_by_phone = NULL,
+           claimed_by_name = NULL,
+           claimed_at = NULL,
+           coupon_code = NULL,
+           active_session_id = NULL,
+           lock_expires_at = NULL,
+           redeemed = FALSE,
+           redeemed_at = NULL
+       WHERE date = $1`,
+      date
+    );
+    return res.json({ success: true, date, deletedCoupon: oldCode || null });
+  } catch (error) {
+    console.error('[Campaign Reset Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to reset campaign date' });
+  }
+});
+
 // SuperAdmin Dashboard Stats
 app.get('/api/superadmin/stats', async (req, res) => {
   try {
