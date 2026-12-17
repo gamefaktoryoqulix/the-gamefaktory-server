@@ -3810,6 +3810,7 @@ app.get('/api/brands/mouzy/leaderboard/all-time', async (req, res) => {
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const outletId = (req.query.outletId || req.query.outlet || req.query.homeOutletId || '').trim();
     const sortBy = req.query.sortBy === 'highScore' ? 'highScore' : 'totalScore';
+    const rawPhone = (req.query.phone || '').trim();
 
     const brandRes = await resolveBrandAndAliases('mouzy');
     if (!brandRes) {
@@ -3841,10 +3842,60 @@ app.get('/api/brands/mouzy/leaderboard/all-time', async (req, res) => {
       lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
     }));
 
+    let myGlobalRank = null;
+    let myOutletRank = null;
+    if (rawPhone) {
+      const digitsOnly = rawPhone.replace(/\D/g, '');
+      const player = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { phone: rawPhone },
+            ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+
+      if (player) {
+        const myMember = await prisma.brandMember.findFirst({
+          where: { userId: player.id, brandId: { in: brandRes.brandIds } },
+        });
+        if (myMember) {
+          const scoreFilter =
+            sortBy === 'highScore'
+              ? { highScore: { gt: myMember.highScore ?? 0 } }
+              : { totalScore: { gt: myMember.totalScore ?? 0n } };
+
+          const targetOutlet =
+            outletId && outletId.toLowerCase() !== 'all' ? outletId : myMember.homeOutletId;
+
+          const [higherGlobal, higherOutlet] = await Promise.all([
+            prisma.brandMember.count({
+              where: { brandId: { in: brandRes.brandIds }, ...scoreFilter },
+            }),
+            targetOutlet
+              ? prisma.brandMember.count({
+                  where: {
+                    brandId: { in: brandRes.brandIds },
+                    homeOutletId: targetOutlet,
+                    ...scoreFilter,
+                  },
+                })
+              : Promise.resolve(null),
+          ]);
+
+          myGlobalRank = higherGlobal + 1;
+          myOutletRank = higherOutlet !== null ? higherOutlet + 1 : null;
+        }
+      }
+    }
+
     return res.json({
       success: true,
       period: 'ALL_TIME',
       count: leaderboard.length,
+      myGlobalRank,
+      myOutletRank,
       leaderboard,
     });
   } catch (error) {
