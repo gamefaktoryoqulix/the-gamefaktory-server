@@ -2490,6 +2490,58 @@ app.post('/api/admin/import-mouzy-reviews-batch', async (req, res) => {
   }
 });
 
+// Secret-protected Bulk Import Endpoint for Mouzy Coupons
+app.post('/api/admin/import-mouzy-coupons-batch', async (req, res) => {
+  try {
+    const secret = 'mouzy_import_2026_key';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { coupons } = req.body || {};
+    if (!Array.isArray(coupons) || coupons.length === 0) {
+      return res.status(400).json({ success: false, error: 'coupons array required' });
+    }
+
+    const brand = await prisma.brand.findUnique({ where: { slug: 'mouzy' } });
+    const brandId = brand ? brand.id : null;
+
+    const phones = [...new Set(coupons.map((c) => String(c.phone || '').trim()).filter(Boolean))];
+    const existingUsers = new Set(
+      (await prisma.user.findMany({ where: { phone: { in: phones } }, select: { phone: true } })).map((u) => u.phone)
+    );
+
+    const rows = [];
+    for (const c of coupons) {
+      const phone = String(c.phone || '').trim();
+      const couponCode = String(c.couponCode || '').trim().toUpperCase();
+      if (!phone || !couponCode || !existingUsers.has(phone)) continue;
+
+      rows.push({
+        couponCode,
+        brandSlug: 'mouzy',
+        brandId,
+        userPhone: phone,
+        playerName: String(c.playerName || 'Player').trim(),
+        rewardLabel: String(c.rewardLabel || 'Reward').trim(),
+        pointsSpent: parseInt(c.pointsRequired ?? c.pointsSpent, 10) || 0,
+        redeemed: Boolean(c.redeemed),
+        redeemedAt: c.redeemed && c.processedAt?._seconds ? new Date(c.processedAt._seconds * 1000) : null,
+        createdAt: c.createdAt?._seconds ? new Date(c.createdAt._seconds * 1000) : new Date(),
+      });
+    }
+
+    const result = rows.length > 0
+      ? await prisma.userCoupon.createMany({ data: rows, skipDuplicates: true })
+      : { count: 0 };
+
+    return res.json({ success: true, inserted: result.count, total: coupons.length });
+  } catch (error) {
+    console.error('[Mouzy Coupons Batch Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Coupons batch import failed' });
+  }
+});
+
 // SuperAdmin Dashboard Stats
 app.get('/api/superadmin/stats', async (req, res) => {
   try {
