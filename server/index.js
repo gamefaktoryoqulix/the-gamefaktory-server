@@ -2503,17 +2503,39 @@ app.post('/api/admin/import-mouzy-token-history-batch', async (req, res) => {
       return res.status(400).json({ success: false, error: 'history array required' });
     }
 
-    const rows = history.map((h) => ({
-      id: String(h.id || crypto.randomUUID()),
-      brand: 'mouzy',
-      setName: String(h.setName || 'Mouzy_Tokens'),
-      pages: parseInt(h.pages, 10) || 1,
-      coupons: parseInt(h.coupons, 10) || 36,
-      createdAt: h.createdAt ? new Date(h.createdAt) : new Date(),
-    }));
+    await prisma.$executeRawUnsafe(
+      `CREATE TABLE IF NOT EXISTS token_history (
+        id TEXT PRIMARY KEY,
+        brand VARCHAR(64) NOT NULL DEFAULT 'mouzy',
+        set_name TEXT NOT NULL,
+        pages INT NOT NULL DEFAULT 1,
+        coupons INT NOT NULL DEFAULT 36,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    );
 
-    const result = await prisma.tokenHistory.createMany({ data: rows, skipDuplicates: true });
-    return res.json({ success: true, inserted: result.count, total: history.length });
+    const values = [];
+    const params = [];
+    let idx = 1;
+    for (const h of history) {
+      values.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++})`);
+      params.push(
+        String(h.id || crypto.randomUUID()),
+        'mouzy',
+        String(h.setName || 'Mouzy_Tokens'),
+        parseInt(h.pages, 10) || 1,
+        parseInt(h.coupons, 10) || 36,
+        h.createdAt ? new Date(h.createdAt) : new Date()
+      );
+    }
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO token_history (id, brand, set_name, pages, coupons, created_at)
+       VALUES ${values.join(', ')}
+       ON CONFLICT (id) DO NOTHING`,
+      ...params
+    );
+    return res.json({ success: true, inserted: history.length, total: history.length });
   } catch (error) {
     console.error('[Mouzy Token History Batch Import Error]:', error);
     return res.status(500).json({ success: false, error: 'Token history batch import failed' });
