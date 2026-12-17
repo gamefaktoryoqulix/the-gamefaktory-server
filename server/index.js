@@ -2786,6 +2786,59 @@ app.post('/api/admin/import-daily-winners', async (req, res) => {
   }
 });
 
+// Check if Player Won Yesterday's Daily Topper
+app.get('/api/game/rewards/check-win', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const outletId = (req.query.outletId || '').trim();
+    const rawPhone = (req.query.phone || '').trim();
+
+    if (!outletId || !rawPhone) {
+      return res.status(400).json({ success: false, error: 'outletId and phone are required' });
+    }
+
+    const digitsOnly = rawPhone.replace(/\D/g, '');
+    const winner = await prisma.dailyWinner.findFirst({
+      where: {
+        brand: brandSlug,
+        outletId,
+        OR: [
+          { userPhone: rawPhone },
+          ...(digitsOnly ? [{ userPhone: { endsWith: digitsOnly.slice(-10) } }] : []),
+        ],
+      },
+      include: { outlet: { select: { name: true } } },
+      orderBy: { winDate: 'desc' },
+    });
+
+    if (!winner) {
+      return res.json({ success: true, brand: brandSlug, win: null });
+    }
+
+    return res.json({
+      success: true,
+      brand: brandSlug,
+      win: {
+        winId: winner.winId,
+        rank: winner.rank,
+        name: winner.playerName,
+        phone: winner.userPhone,
+        outletId: winner.outletId,
+        outletName: winner.outlet?.name || winner.outletId,
+        dailyHighScore: winner.dailyHighScore,
+        totalScore: Number(winner.totalScore),
+        tokenId: winner.rewardMetadata?.tokenId || null,
+        date: winner.winDate,
+        redeemed: winner.redeemed,
+        redeemedAt: winner.redeemedAt,
+      },
+    });
+  } catch (error) {
+    console.error('[Check Win Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to check daily win' });
+  }
+});
+
 app.get('/api/game/rewards/toppers-history', async (req, res) => {
   try {
     const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
