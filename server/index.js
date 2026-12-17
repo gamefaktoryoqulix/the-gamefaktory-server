@@ -2720,6 +2720,143 @@ app.post('/api/admin/import-mouzy-coupons-batch', async (req, res) => {
   }
 });
 
+// Temporary Yesterday Daily Winners (Import, Outlet History, Redeem Topper)
+app.post('/api/admin/import-daily-winners', async (req, res) => {
+  try {
+    const secret = 'mouzy_import_2026_key';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { entries } = req.body || {};
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return res.status(400).json({ success: false, error: 'entries array required' });
+    }
+
+    const brand = await prisma.brand.findUnique({ where: { slug: 'mouzy' } });
+    const brandId = brand ? brand.id : null;
+
+    const allPhones = [];
+    const allOutletIds = [];
+    for (const e of entries) {
+      if (e.outletId) allOutletIds.push(e.outletId);
+      for (const t of e.toppers || []) {
+        if (t.phone) allPhones.push(String(t.phone).trim());
+      }
+    }
+
+    const [existingUsers, existingOutlets] = await Promise.all([
+      prisma.user.findMany({ where: { phone: { in: [...new Set(allPhones)] } }, select: { phone: true } }),
+      prisma.outlet.findMany({ where: { id: { in: [...new Set(allOutletIds)] } }, select: { id: true } }),
+    ]);
+    const validPhones = new Set(existingUsers.map((u) => u.phone));
+    const validOutlets = new Set(existingOutlets.map((o) => o.id));
+
+    const rows = [];
+    for (const e of entries) {
+      if (!e.outletId || !validOutlets.has(e.outletId)) continue;
+      for (const t of e.toppers || []) {
+        const phone = String(t.phone || '').trim();
+        if (!phone || !validPhones.has(phone) || !t.winId) continue;
+        rows.push({
+          brand: 'mouzy',
+          brandId,
+          outletId: e.outletId,
+          winDate: String(e.date || '2026-12-16'),
+          rank: parseInt(t.rank, 10) || 1,
+          winId: String(t.winId).trim(),
+          userPhone: phone,
+          playerName: String(t.name || 'Player').trim(),
+          dailyHighScore: parseInt(t.highScore, 10) || 0,
+          totalScore: BigInt(t.totalScore || 0),
+          rewardMetadata: t.tokenId ? { tokenId: t.tokenId } : {},
+          redeemed: Boolean(t.redeemed),
+        });
+      }
+    }
+
+    const result = rows.length > 0
+      ? await prisma.dailyWinner.createMany({ data: rows, skipDuplicates: true })
+      : { count: 0 };
+
+    return res.json({ success: true, inserted: result.count, total: rows.length });
+  } catch (error) {
+    console.error('[Daily Winners Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to import daily winners' });
+  }
+});
+
+app.get('/api/game/rewards/toppers-history', async (req, res) => {
+  try {
+    const brandSlug = (req.query.brand || 'mouzy').trim().toLowerCase();
+    const outletId = (req.query.outletId || '').trim();
+    const dateFilter = (req.query.date || '').trim();
+
+    if (!outletId) {
+      return res.status(400).json({ success: false, error: 'outletId is required' });
+    }
+
+    const rows = await prisma.dailyWinner.findMany({
+      where: {
+        brand: brandSlug,
+        outletId,
+        ...(dateFilter ? { winDate: dateFilter } : {}),
+      },
+      orderBy: [{ winDate: 'desc' }, { rank: 'asc' }],
+    });
+
+    const byDate = new Map();
+    for (const r of rows) {
+      if (!byDate.has(r.winDate)) byDate.set(r.winDate, []);
+      byDate.get(r.winDate).push({
+        rank: r.rank,
+        name: r.playerName,
+        phone: r.userPhone,
+        highScore: r.dailyHighScore,
+        totalScore: Number(r.totalScore),
+        winId: r.winId,
+        tokenId: r.rewardMetadata?.tokenId || null,
+        redeemed: r.redeemed,
+        redeemedAt: r.redeemedAt,
+      });
+    }
+
+    const history = Array.from(byDate.entries()).map(([date, toppers]) => ({ date, toppers }));
+    return res.json({ success: true, brand: brandSlug, outletId, history });
+  } catch (error) {
+    console.error('[Toppers History Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to fetch toppers history' });
+  }
+});
+
+app.post('/api/game/rewards/redeem-topper', async (req, res) => {
+  try {
+    const { winId } = req.body || {};
+    const cleanWinId = String(winId || '').trim();
+    if (!cleanWinId) {
+      return res.status(400).json({ success: false, error: 'winId is required' });
+    }
+
+    const existing = await prisma.dailyWinner.findUnique({ where: { winId: cleanWinId } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Daily topper voucher not found' });
+    }
+    if (existing.redeemed) {
+      return res.status(400).json({ success: false, error: 'Daily topper voucher already redeemed' });
+    }
+
+    await prisma.dailyWinner.update({
+      where: { winId: cleanWinId },
+      data: { redeemed: true, redeemedAt: new Date() },
+    });
+
+    return res.json({ success: true, message: 'Daily topper voucher successfully redeemed' });
+  } catch (error) {
+    console.error('[Redeem Topper Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to redeem daily topper' });
+  }
+});
+
 // Gold Coin Campaign: Claim Coin (Atomic 1-Winner-Per-Day)
 app.post('/api/game/campaign/claim-coin', async (req, res) => {
   try {
