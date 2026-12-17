@@ -1124,6 +1124,35 @@ function getISTDateString(date = new Date()) {
   }).format(date);
 }
 
+function getISTTimeString(date = new Date()) {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+async function ensureGoldCoinCampaignTable() {
+  await prisma.$executeRawUnsafe(
+    `CREATE TABLE IF NOT EXISTS gold_coin_campaign (
+      date VARCHAR(10) PRIMARY KEY,
+      outlet_id TEXT NOT NULL,
+      outlet_name TEXT,
+      start_time VARCHAR(5) NOT NULL DEFAULT '11:30',
+      end_time VARCHAR(5) NOT NULL DEFAULT '21:00',
+      active_session_id TEXT,
+      lock_expires_at TIMESTAMPTZ,
+      claimed_by_phone TEXT,
+      claimed_by_name TEXT,
+      claimed_at TIMESTAMPTZ,
+      coupon_code TEXT,
+      redeemed BOOLEAN NOT NULL DEFAULT FALSE,
+      redeemed_at TIMESTAMPTZ
+    )`
+  );
+}
+
 app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
   try {
     const { phone, playerId, tokenId } = req.body;
@@ -1234,10 +1263,50 @@ app.post('/api/brands/mouzy/sessions/start', async (req, res) => {
       },
     });
 
+    let spawnGoldCoin = false;
+    try {
+      if (user.homeOutletId) {
+        await ensureGoldCoinCampaignTable();
+        const todayIST = getISTDateString(now);
+        const timeIST = getISTTimeString(now);
+        const rows = await prisma.$queryRawUnsafe(
+          `SELECT * FROM gold_coin_campaign WHERE date = $1 AND outlet_id = $2 LIMIT 1`,
+          todayIST,
+          user.homeOutletId
+        );
+        const sched = rows[0];
+        if (
+          sched &&
+          !sched.claimed_by_phone &&
+          timeIST >= sched.start_time &&
+          timeIST <= sched.end_time
+        ) {
+          const chance = timeIST >= '20:30' ? 1.0 : 0.2;
+          if (Math.random() < chance) {
+            const locked = await prisma.$queryRawUnsafe(
+              `UPDATE gold_coin_campaign
+               SET active_session_id = $1, lock_expires_at = NOW() + INTERVAL '90 seconds'
+               WHERE date = $2 AND claimed_by_phone IS NULL
+                 AND (active_session_id IS NULL OR lock_expires_at < NOW())
+               RETURNING date`,
+              sessionId,
+              todayIST
+            );
+            if (locked.length === 1) {
+              spawnGoldCoin = true;
+            }
+          }
+        }
+      }
+    } catch (campErr) {
+      console.error('[Gold Coin Start Check Error]:', campErr);
+    }
+
     return res.json({
       sessionId,
       serverStartTime: now.getTime(),
       lives,
+      spawnGoldCoin,
     });
   } catch (error) {
     console.error('[Mouzy Session Start Error]:', error);
@@ -1291,6 +1360,14 @@ app.post('/api/brands/mouzy/sessions/finish', async (req, res) => {
     if (consumed.count === 0) {
       return res.status(404).json({ success: false, error: 'Active session not found or already consumed' });
     }
+
+    // Release Gold Coin lock if player died without collecting it
+    prisma.$executeRawUnsafe(
+      `UPDATE gold_coin_campaign
+       SET active_session_id = NULL, lock_expires_at = NULL
+       WHERE active_session_id = $1 AND claimed_by_phone IS NULL`,
+      session.id
+    ).catch(() => {});
 
     // Anti-Cheat Velocity Check
     if (score >= 15000 || score / timePlayedSeconds > 100) {
@@ -2640,6 +2717,192 @@ app.post('/api/admin/import-mouzy-coupons-batch', async (req, res) => {
   } catch (error) {
     console.error('[Mouzy Coupons Batch Import Error]:', error);
     return res.status(500).json({ success: false, error: 'Coupons batch import failed' });
+  }
+});
+
+// Gold Coin Campaign: Claim Coin (Atomic 1-Winner-Per-Day)
+app.post('/api/game/campaign/claim-coin', async (req, res) => {
+  try {
+    const { phone, playerId } = req.body || {};
+    if (!phone && !playerId) {
+      return res.status(400).json({ won: false, error: 'phone or playerId is required' });
+    }
+
+    const digitsOnly = String(phone || '').replace(/\D/g, '');
+    const user = await prisma.user.findFirst({
+      where: playerId
+        ? { id: playerId }
+        : {
+            OR: [
+              { phone: String(phone).trim() },
+              ...(digitsOnly ? [{ phone: { endsWith: digitsOnly.slice(-10) } }] : []),
+            ],
+          },
+    });
+
+    if (!user || !user.phone || !user.homeOutletId) {
+      return res.json({ won: false });
+    }
+
+    await ensureGoldCoinCampaignTable();
+    const todayIST = getISTDateString(new Date());
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let suffix = '';
+    for (let i = 0; i < 4; i++) suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+    const couponCode = `MZ-GOLD-${suffix}`;
+
+    const claimed = await prisma.$queryRawUnsafe(
+      `UPDATE gold_coin_campaign
+       SET claimed_by_phone = $1,
+           claimed_by_name = $2,
+           claimed_at = NOW(),
+           coupon_code = $3,
+           active_session_id = NULL,
+           lock_expires_at = NULL
+       WHERE date = $4 AND outlet_id = $5 AND claimed_by_phone IS NULL
+       RETURNING *`,
+      user.phone,
+      user.name || 'Player',
+      couponCode,
+      todayIST,
+      user.homeOutletId
+    );
+
+    if (claimed.length === 0) {
+      return res.json({ won: false });
+    }
+
+    const brandRes = await resolveBrandAndAliases('mouzy');
+    await prisma.userCoupon.create({
+      data: {
+        couponCode,
+        brandSlug: 'mouzy',
+        brandId: brandRes ? brandRes.primary.id : null,
+        userPhone: user.phone,
+        playerName: user.name || 'Player',
+        rewardLabel: 'Gold Coin',
+        pointsSpent: 0,
+        redeemed: false,
+        outletId: user.homeOutletId,
+      },
+    }).catch(() => {});
+
+    return res.json({ won: true, couponCode });
+  } catch (error) {
+    console.error('[Gold Coin Claim Error]:', error);
+    return res.status(500).json({ won: false, error: 'Failed to claim gold coin' });
+  }
+});
+
+// SuperAdmin Gold Coin Campaign Schedule & Winners
+app.get('/api/superadmin/campaign/schedule', async (req, res) => {
+  try {
+    await ensureGoldCoinCampaignTable();
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT date, outlet_id AS "outletId", outlet_name AS "outletName",
+              start_time AS "startTime", end_time AS "endTime",
+              claimed_by_phone AS "claimedByPhone", claimed_by_name AS "claimedByName",
+              claimed_at AS "claimedAt", coupon_code AS "couponCode",
+              redeemed, redeemed_at AS "redeemedAt"
+       FROM gold_coin_campaign
+       ORDER BY date ASC`
+    );
+    return res.json({ schedule: rows });
+  } catch (error) {
+    console.error('[Campaign Schedule GET Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch campaign schedule' });
+  }
+});
+
+app.post('/api/superadmin/campaign/schedule', async (req, res) => {
+  try {
+    await ensureGoldCoinCampaignTable();
+    const items = Array.isArray(req.body?.schedules)
+      ? req.body.schedules
+      : req.body?.date && req.body?.outletId
+        ? [req.body]
+        : [];
+
+    if (items.length === 0) {
+      return res.status(400).json({ success: false, error: 'schedules array or { date, outletId } required' });
+    }
+
+    for (const item of items) {
+      const date = String(item.date || '').trim();
+      const outletId = String(item.outletId || '').trim();
+      if (!date || !outletId) continue;
+      const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { name: true } });
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO gold_coin_campaign (date, outlet_id, outlet_name, start_time, end_time)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (date) DO UPDATE SET
+           outlet_id = EXCLUDED.outlet_id,
+           outlet_name = EXCLUDED.outlet_name,
+           start_time = EXCLUDED.start_time,
+           end_time = EXCLUDED.end_time`,
+        date,
+        outletId,
+        outlet?.name || item.outletName || outletId,
+        String(item.startTime || '11:30'),
+        String(item.endTime || '21:00')
+      );
+    }
+
+    return res.json({ success: true, count: items.length });
+  } catch (error) {
+    console.error('[Campaign Schedule POST Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to save campaign schedule' });
+  }
+});
+
+app.get('/api/superadmin/campaign/winners', async (req, res) => {
+  try {
+    await ensureGoldCoinCampaignTable();
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT date, outlet_id AS "outletId", outlet_name AS "outletName",
+              claimed_by_name AS "playerName", claimed_by_phone AS "phone",
+              claimed_at AS "claimedAt", coupon_code AS "couponCode",
+              redeemed, redeemed_at AS "redeemedAt"
+       FROM gold_coin_campaign
+       WHERE claimed_by_phone IS NOT NULL
+       ORDER BY date DESC`
+    );
+    return res.json({ winners: rows });
+  } catch (error) {
+    console.error('[Campaign Winners GET Error]:', error);
+    return res.status(500).json({ error: 'Failed to fetch campaign winners' });
+  }
+});
+
+app.post('/api/superadmin/campaign/redeem', async (req, res) => {
+  try {
+    await ensureGoldCoinCampaignTable();
+    const { couponCode, date } = req.body || {};
+    if (!couponCode && !date) {
+      return res.status(400).json({ success: false, error: 'couponCode or date is required' });
+    }
+
+    if (couponCode) {
+      const cleanCode = String(couponCode).trim().toUpperCase();
+      await prisma.$executeRawUnsafe(
+        `UPDATE gold_coin_campaign SET redeemed = TRUE, redeemed_at = NOW() WHERE coupon_code = $1`,
+        cleanCode
+      );
+      await prisma.userCoupon.updateMany({
+        where: { couponCode: cleanCode },
+        data: { redeemed: true, redeemedAt: new Date() },
+      });
+    } else {
+      await prisma.$executeRawUnsafe(
+        `UPDATE gold_coin_campaign SET redeemed = TRUE, redeemed_at = NOW() WHERE date = $1`,
+        String(date).trim()
+      );
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('[Campaign Redeem Error]:', error);
+    return res.status(500).json({ success: false, error: 'Failed to redeem campaign prize' });
   }
 });
 
