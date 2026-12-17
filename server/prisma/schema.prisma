@@ -415,3 +415,49 @@ model DailyWinner {
   @@index([winId], name: "idx_daily_winners_code")
   @@index([winDate])
 }
+
+
+model TokenHistory {
+  id        String   @id @default(uuid())
+  brand     String   @default("mouzy") @db.VarChar(64)
+  setName   String   @map("set_name")
+  pages     Int      @default(1)
+  coupons   Int      @default(36)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("token_history")
+  @@index([brand, createdAt(sort: Desc)])
+}
+
+model PlayerReview {
+  id          String   @id @default(uuid())
+  brand       String   @default("mouzy") @db.VarChar(64)
+  playerId    String?  @map("player_id")
+  playerName  String?  @map("player_name")
+  outlet      String?
+  rating      Int
+  feedback    String?
+  gamesPlayed Int      @default(0) @map("games_played")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("player_reviews")
+  @@index([brand, createdAt(sort: Desc)])
+}
+
+model GoldCoinCampaign {
+  date            String    @id @db.VarChar(10)
+  outletId        String    @map("outlet_id")
+  outletName      String?   @map("outlet_name")
+  startTime       String    @default("11:30") @map("start_time") @db.VarChar(5)
+  endTime         String    @default("21:00") @map("end_time") @db.VarChar(5)
+  activeSessionId String?   @map("active_session_id")
+  lockExpiresAt   DateTime? @map("lock_expires_at")
+  claimedByPhone  String?   @map("claimed_by_phone")
+  claimedByName   String?   @map("claimed_by_name")
+  claimedAt       DateTime? @map("claimed_at")
+  couponCode      String?   @map("coupon_code")
+  redeemed        Boolean   @default(false)
+  redeemedAt      DateTime? @map("redeemed_at")
+
+  @@map("gold_coin_campaign")
+}
