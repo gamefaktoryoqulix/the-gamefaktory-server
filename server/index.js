@@ -2313,14 +2313,15 @@ app.get('/api/superadmin/reviews', async (req, res) => {
     let rows;
     if (scope === 'today') {
       const todayIST = getISTDateString(new Date());
+      const startOfTodayIST = new Date(`${todayIST}T00:00:00.000+05:30`);
       rows = await prisma.$queryRawUnsafe(
         `SELECT id, player_id AS "playerId", player_name AS "playerName", outlet, rating, feedback, games_played AS "gamesPlayed", created_at AS "createdAt"
          FROM player_reviews
          WHERE brand = $1
-           AND TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') = $2
+           AND created_at >= $2
          ORDER BY created_at DESC`,
         brandSlug,
-        todayIST
+        startOfTodayIST
       );
     } else {
       rows = await prisma.$queryRawUnsafe(
