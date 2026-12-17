@@ -2818,7 +2818,7 @@ app.get('/api/superadmin/players', async (req, res) => {
         totalScore: Number(m.totalScore ?? 0),
         totalGames: playerScores.length,
         scores: playerScores,
-        lastPlayedAt: m.lastActiveAt || m.user?.lastPlayedAt || null,
+        lastPlayedAt: playerScores[0]?.playedat || m.lastActiveAt || m.user?.lastPlayedAt || null,
       };
     });
 
