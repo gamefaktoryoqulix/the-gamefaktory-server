@@ -2300,6 +2300,135 @@ app.get('/api/superadmin/coupons', async (req, res) => {
   }
 });
 
+// Secret-protected Bulk Import Endpoint for Mouzy Players
+app.post('/api/admin/import-mouzy-batch', async (req, res) => {
+  try {
+    const secret = process.env.JWT_SECRET || 'gamefaktory_jwt_session_secret_2026';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { players } = req.body || {};
+    if (!Array.isArray(players) || players.length === 0) {
+      return res.status(400).json({ success: false, error: 'players array required' });
+    }
+
+    const brand = await prisma.brand.findUnique({ where: { slug: 'mouzy' } });
+    if (!brand) {
+      return res.status(404).json({ success: false, error: 'mouzy brand not found' });
+    }
+
+    const outletIds = [...new Set(players.map((p) => p.homeOutletId).filter(Boolean))];
+    if (outletIds.length > 0) {
+      const existingOutlets = new Set(
+        (await prisma.outlet.findMany({ where: { id: { in: outletIds } }, select: { id: true } })).map((o) => o.id)
+      );
+      const newOutlets = [];
+      for (const p of players) {
+        if (p.homeOutletId && !existingOutlets.has(p.homeOutletId)) {
+          existingOutlets.add(p.homeOutletId);
+          newOutlets.push({
+            id: p.homeOutletId,
+            name: p.homeOutlet || p.homeOutletId,
+            place: p.homeOutlet || p.homeOutletId,
+            countryCode: p.homeOutletId.startsWith('uae-')
+              ? '+971'
+              : p.homeOutletId.startsWith('sa-')
+                ? '+966'
+                : p.homeOutletId.startsWith('qa-')
+                  ? '+974'
+                  : '+91',
+            status: 'active',
+            brandId: brand.id,
+          });
+        }
+      }
+      if (newOutlets.length > 0) {
+        await prisma.outlet.createMany({ data: newOutlets, skipDuplicates: true });
+      }
+    }
+
+    const userRows = players.map((p) => {
+      const phone = String(p.phone || p.id).trim();
+      const createdAt = p.createdAt?._seconds ? new Date(p.createdAt._seconds * 1000) : new Date();
+      const scoresArr = Array.isArray(p.scores) ? p.scores : [];
+      const computedTotal = scoresArr.reduce((sum, s) => sum + (parseInt(s.score, 10) || 0), 0);
+      const totalScore = BigInt(p.totalScore ?? computedTotal ?? 0);
+      return {
+        id: crypto.randomUUID(),
+        phone,
+        email: `${phone.replace(/\D/g, '')}@mouzy.gamefaktory.com`,
+        name: (p.name || 'Player').trim(),
+        homeOutletId: p.homeOutletId || null,
+        highScore: parseInt(p.highScore, 10) || 0,
+        totalScore,
+        dailyHighScore: parseInt(p.dailyHighScore, 10) || 0,
+        dailyLastPlayedAt: p.dailyLastPlayedAt || null,
+        createdAt,
+      };
+    });
+
+    await prisma.user.createMany({ data: userRows, skipDuplicates: true });
+
+    const phones = userRows.map((u) => u.phone);
+    const dbUsers = await prisma.user.findMany({ where: { phone: { in: phones } }, select: { id: true, phone: true } });
+    const phoneToId = new Map(dbUsers.map((u) => [u.phone, u.id]));
+
+    const memberRows = [];
+    const sessionRows = [];
+    for (const p of players) {
+      const phone = String(p.phone || p.id).trim();
+      const userId = phoneToId.get(phone);
+      if (!userId) continue;
+
+      const scoresArr = Array.isArray(p.scores) ? p.scores : [];
+      const computedTotal = scoresArr.reduce((sum, s) => sum + (parseInt(s.score, 10) || 0), 0);
+      const totalScore = BigInt(p.totalScore ?? computedTotal ?? 0);
+
+      memberRows.push({
+        id: crypto.randomUUID(),
+        userId,
+        brandId: brand.id,
+        homeOutletId: p.homeOutletId || null,
+        registeredVia: 'FIREBASE_IMPORT',
+        totalScore,
+        highScore: parseInt(p.highScore, 10) || 0,
+        dailyHighScore: parseInt(p.dailyHighScore, 10) || 0,
+        dailyLastPlayed: p.dailyLastPlayedAt || null,
+      });
+
+      for (const s of scoresArr) {
+        const playedAt = s.playedat ? new Date(s.playedat) : new Date();
+        const sid = crypto.randomUUID();
+        sessionRows.push({
+          id: sid,
+          userId,
+          brandId: brand.id,
+          tokenCode: s.tokenId || null,
+          tokenId: s.tokenId || null,
+          sessionToken: sid,
+          score: parseInt(s.score, 10) || 0,
+          isCompleted: true,
+          startedAt: playedAt,
+          completedAt: playedAt,
+        });
+      }
+    }
+
+    if (memberRows.length > 0) {
+      await prisma.brandMember.createMany({ data: memberRows, skipDuplicates: true });
+    }
+    for (let j = 0; j < sessionRows.length; j += 1500) {
+      await prisma.gameSession.createMany({ data: sessionRows.slice(j, j + 1500), skipDuplicates: true });
+    }
+
+    return res.json({ success: true, players: memberRows.length, sessions: sessionRows.length });
+  } catch (error) {
+    console.error('[Mouzy Batch Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Batch import failed' });
+  }
+});
+
 // SuperAdmin Dashboard Stats
 app.get('/api/superadmin/stats', async (req, res) => {
   try {
