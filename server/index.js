@@ -2490,6 +2490,36 @@ app.post('/api/admin/import-mouzy-reviews-batch', async (req, res) => {
   }
 });
 
+// Secret-protected Bulk Import Endpoint for Mouzy Token Generation History
+app.post('/api/admin/import-mouzy-token-history-batch', async (req, res) => {
+  try {
+    const secret = 'mouzy_import_2026_key';
+    if (req.headers['x-import-secret'] !== secret) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { history } = req.body || {};
+    if (!Array.isArray(history) || history.length === 0) {
+      return res.status(400).json({ success: false, error: 'history array required' });
+    }
+
+    const rows = history.map((h) => ({
+      id: String(h.id || crypto.randomUUID()),
+      brand: 'mouzy',
+      setName: String(h.setName || 'Mouzy_Tokens'),
+      pages: parseInt(h.pages, 10) || 1,
+      coupons: parseInt(h.coupons, 10) || 36,
+      createdAt: h.createdAt ? new Date(h.createdAt) : new Date(),
+    }));
+
+    const result = await prisma.tokenHistory.createMany({ data: rows, skipDuplicates: true });
+    return res.json({ success: true, inserted: result.count, total: history.length });
+  } catch (error) {
+    console.error('[Mouzy Token History Batch Import Error]:', error);
+    return res.status(500).json({ success: false, error: 'Token history batch import failed' });
+  }
+});
+
 // Secret-protected Bulk Import Endpoint for Mouzy Tokens (1M+ printed tokens)
 app.post('/api/admin/import-mouzy-tokens-batch', async (req, res) => {
   try {
