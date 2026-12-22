@@ -3769,6 +3769,72 @@ function formatQatarWeekLabel(startUtc, endUtc) {
   return `${qStart.getUTCDate()} ${months[qStart.getUTCMonth()]} - ${qEnd.getUTCDate()} ${months[qEnd.getUTCMonth()]} ${qEnd.getUTCFullYear()}`;
 }
 
+// 5a.0 DAILY LEADERBOARD: Today (Asia/Kolkata IST) ranked by highest single game score
+app.get([
+  '/api/leaderboard/daily',
+  '/api/brands/:brandSlug/leaderboard/daily'
+], async (req, res) => {
+  try {
+    const brandSlug = (req.params.brandSlug || req.query.brand || req.query.brandSlug || 'railrolls').trim().toLowerCase();
+    const limit = Math.min(Math.max(1, parseInt(req.query.limit, 10) || 50), 100);
+    const todayIST = getISTDateString(new Date());
+    const startOfTodayIST = new Date(`${todayIST}T00:00:00.000+05:30`);
+
+    const brandRes = await resolveBrandAndAliases(brandSlug);
+    if (!brandRes) {
+      return res.json({ success: true, period: 'DAILY', date: todayIST, count: 0, leaderboard: [] });
+    }
+
+    const dailySessions = await prisma.gameSession.findMany({
+      where: {
+        brandId: { in: brandRes.brandIds },
+        isCompleted: true,
+        completedAt: { gte: startOfTodayIST },
+      },
+      orderBy: { score: 'desc' },
+      take: limit * 3,
+      include: {
+        user: { select: { id: true, name: true } },
+        brand: { select: { id: true, slug: true, name: true } },
+      },
+    });
+
+    const userBestMap = new Map();
+    for (const s of dailySessions) {
+      const uid = s.userId || s.id;
+      if (!userBestMap.has(uid)) {
+        userBestMap.set(uid, {
+          rank: 0,
+          id: s.userId || s.id,
+          userId: s.userId,
+          name: s.user?.name || 'Player',
+          score: s.score,
+          bestScore: s.score,
+          duration: s.duration || 0,
+          brand: s.brand?.name || brandSlug,
+          brandSlug: s.brand?.slug || brandSlug,
+          playedAt: s.completedAt || s.startedAt,
+        });
+      }
+    }
+
+    const leaderboard = Array.from(userBestMap.values())
+      .slice(0, limit)
+      .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+
+    return res.json({
+      success: true,
+      period: 'DAILY',
+      date: todayIST,
+      count: leaderboard.length,
+      leaderboard,
+    });
+  } catch (err) {
+    console.error('[Daily Leaderboard Error]:', err);
+    return res.status(500).json({ error: 'Failed to fetch daily leaderboard' });
+  }
+});
+
 // 5a. WEEKLY LEADERBOARD: Sunday 12:00 AM Qatar Time (AST, UTC+3) window, ranked by Highest Single Game Score
 app.get([
   '/api/leaderboard/weekly',
